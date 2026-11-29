@@ -47,6 +47,20 @@
       radial-gradient(460px 360px at 86% 96%, rgba(102, 217, 199, 0.34), transparent 72%),
       radial-gradient(360px 320px at 48% 58%, rgba(185, 167, 230, 0.22), transparent 75%),
       linear-gradient(170deg, #F2FAFF 0%, #E2F3FF 52%, #EAF2FF 100%);
+    /* The app is touch-first: long presses should never select text or pop
+       system menus, and taps should not flash highlights or zoom. */
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+
+  /* Typing fields keep their native selection, long-press menus, and paste. */
+  input,
+  textarea {
+    -webkit-user-select: text;
+    user-select: text;
   }
 
   a:focus-visible,

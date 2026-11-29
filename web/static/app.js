@@ -8,6 +8,14 @@ document.addEventListener('click', (event) => {
   }
 });
 
+// Touch-first app: a long press or right click should not open the system
+// context menu. Fields keep it so paste still works.
+document.addEventListener('contextmenu', (event) => {
+  const target = event.target;
+  if (target instanceof HTMLElement && target.closest('input, textarea')) return;
+  event.preventDefault();
+});
+
 // htmx swallows 401 responses; follow the server's redirect instead.
 document.addEventListener('htmx:responseError', (event) => {
   const xhr = event.detail.xhr;
