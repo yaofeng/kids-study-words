@@ -24,6 +24,30 @@ func TestRecallStartAllScope(t *testing.T) {
 	}
 }
 
+func TestRecallStartFormShowsGoalAndMode(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
+	body := tc.get(fmt.Sprintf("/recall/%d/start", tc.notebook.ID)).Body.String()
+	for _, want := range []string{"回忆数量", "回忆模式", "模式一 · 先选后看", "模式二 · 先看后选", `name="goal" value="20" checked`, `name="mode" value="1" checked`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %q in body", want)
+		}
+	}
+}
+
+func TestRecallStartAcceptsGoalAndMode(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
+	resp := tc.postForm(fmt.Sprintf("/recall/%d/start", tc.notebook.ID),
+		url.Values{"scope": {"all"}, "goal": {"40"}, "mode": {"2"}})
+	if resp.Code != http.StatusSeeOther {
+		t.Fatalf("code=%d body=%s", resp.Code, resp.Body.String())
+	}
+	if code := tc.get(resp.Header().Get("Location")).Code; code != http.StatusOK {
+		t.Fatalf("card page code=%d", code)
+	}
+}
+
 func TestRecallStartProficiencyOnlyPicksQualifyingWord(t *testing.T) {
 	tc := newAuthedTestClient(t)
 	apple, _ := tc.store.AddWord(context.Background(), tc.notebook.ID, store.Word{Word: "apple", Proficiency: 8})

@@ -211,6 +211,28 @@ func parseCount(raw string) (int, bool) {
 	return n, true
 }
 
+// parseGoal whitelists the recall count choices from the start form and URLs.
+// "0" means unlimited; anything else invalid or empty falls back to 20.
+func parseGoal(raw string) int {
+	switch strings.TrimSpace(raw) {
+	case "0":
+		return 0
+	case "20", "40", "60":
+		n, _ := strconv.Atoi(strings.TrimSpace(raw))
+		return n
+	default:
+		return 20
+	}
+}
+
+// parseMode whitelists the recall mode; anything else falls back to mode 1.
+func parseMode(raw string) int {
+	if strings.TrimSpace(raw) == "2" {
+		return 2
+	}
+	return 1
+}
+
 func (s *Server) handleRecallSummary(w http.ResponseWriter, r *http.Request) {
 	nb, ok := s.loadRecallNotebook(w, r)
 	if !ok {

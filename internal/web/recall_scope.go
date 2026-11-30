@@ -37,6 +37,8 @@ type recallStartData struct {
 	ProficiencySelected bool
 	GroupsSelected      bool
 	MaxProficiency      int
+	GoalSelected        int
+	ModeSelected        int
 	Error               string
 }
 
@@ -172,6 +174,8 @@ func (s *Server) recallStartView(w http.ResponseWriter, r *http.Request, nb stor
 		Notebook:       nb,
 		AllCount:       len(words),
 		MaxProficiency: 6,
+		GoalSelected:   20,
+		ModeSelected:   1,
 		Error:          errMsg,
 	}
 	for level := 2; level <= 10; level++ {
@@ -315,7 +319,6 @@ func (s *Server) handleRecallStartPost(w http.ResponseWriter, r *http.Request) {
 		s.renderRecallStart(w, r, nb, scope, "这个范围里还没有单词。")
 		return
 	}
-	// Temp call site: unlimited, mode 1. Task 2 parses goal/mode from the form.
-	s.recall.Start(currentUser(r).ID, nb.ID, scope, 0, 0)
+	s.recall.Start(currentUser(r).ID, nb.ID, scope, parseGoal(r.PostForm.Get("goal")), parseMode(r.PostForm.Get("mode")))
 	http.Redirect(w, r, "/recall/"+strconv.FormatInt(nb.ID, 10), http.StatusSeeOther)
 }

@@ -38,6 +38,34 @@
     <p class="muted-text">还没有分组，先去生词本里建一个吧。</p>
     {{end}}
   </fieldset>
+  <fieldset class="scope-options">
+    <legend class="field-label">回忆数量</legend>
+    <label class="scope-option">
+      <input type="radio" name="goal" value="20"{{if eq .GoalSelected 20}} checked{{end}}>
+      <span class="scope-name">20 个</span>
+    </label>
+    <label class="scope-option">
+      <input type="radio" name="goal" value="40"{{if eq .GoalSelected 40}} checked{{end}}>
+      <span class="scope-name">40 个</span>
+    </label>
+    <label class="scope-option">
+      <input type="radio" name="goal" value="60"{{if eq .GoalSelected 60}} checked{{end}}>
+      <span class="scope-name">60 个</span>
+    </label>
+  </fieldset>
+  <fieldset class="scope-options">
+    <legend class="field-label">回忆模式</legend>
+    <label class="scope-option">
+      <input type="radio" name="mode" value="1"{{if eq .ModeSelected 1}} checked{{end}}>
+      <span class="scope-name">模式一 · 先选后看</span>
+      <span class="scope-count">先选认识 / 不认识，再看词义</span>
+    </label>
+    <label class="scope-option">
+      <input type="radio" name="mode" value="2"{{if eq .ModeSelected 2}} checked{{end}}>
+      <span class="scope-name">模式二 · 先看后选</span>
+      <span class="scope-count">先看词义，再选认识 / 不认识</span>
+    </label>
+  </fieldset>
   <button class="btn btn-primary btn-block" type="submit">开始回忆</button>
 </form>
 {{else}}
