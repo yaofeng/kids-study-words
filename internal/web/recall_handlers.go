@@ -294,6 +294,7 @@ func (s *Server) handleRecallRestart(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, startURL, http.StatusSeeOther)
 		return
 	}
-	s.recall.Start(userID, nb.ID, scope)
+	// Temp call site: unlimited, mode 1. Task 5 parses goal/mode from the query.
+	s.recall.Start(userID, nb.ID, scope, 0, 0)
 	http.Redirect(w, r, "/recall/"+strconv.FormatInt(nb.ID, 10), http.StatusSeeOther)
 }

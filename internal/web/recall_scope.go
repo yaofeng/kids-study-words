@@ -315,6 +315,7 @@ func (s *Server) handleRecallStartPost(w http.ResponseWriter, r *http.Request) {
 		s.renderRecallStart(w, r, nb, scope, "这个范围里还没有单词。")
 		return
 	}
-	s.recall.Start(currentUser(r).ID, nb.ID, scope)
+	// Temp call site: unlimited, mode 1. Task 2 parses goal/mode from the form.
+	s.recall.Start(currentUser(r).ID, nb.ID, scope, 0, 0)
 	http.Redirect(w, r, "/recall/"+strconv.FormatInt(nb.ID, 10), http.StatusSeeOther)
 }

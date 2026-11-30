@@ -18,6 +18,8 @@ var (
 type State struct {
 	NotebookID     int64
 	Scope          store.RecallScope
+	Goal           int // cards to answer before the round auto-ends; 0 = unlimited
+	Mode           int // 1 = answer first (current flow); 2 = reveal meaning first
 	Known          int
 	Unknown        int
 	StartedAt      time.Time
@@ -30,6 +32,16 @@ type State struct {
 // Total is the number of cards answered this round.
 func (s State) Total() int {
 	return s.Known + s.Unknown
+}
+
+// GoalReached reports whether the round has hit its goal count (Goal 0 = unlimited).
+func (s State) GoalReached() bool {
+	return s.Goal > 0 && s.Total() >= s.Goal
+}
+
+// RevealMode reports whether the round is in mode 2 (meaning shown first).
+func (s State) RevealMode() bool {
+	return s.Mode == 2
 }
 
 // Manager keeps in-memory round state; persistence lives in recall_logs.
@@ -53,11 +65,13 @@ func cloneState(s *State) State {
 }
 
 // Start begins a new round for a notebook with the chosen recall scope.
-func (m *Manager) Start(userID, notebookID int64, scope store.RecallScope) State {
+// Goal is the number of cards before auto-end (0 = unlimited); Mode picks the
+// answering flow (1 = answer first, 2 = reveal meaning first).
+func (m *Manager) Start(userID, notebookID int64, scope store.RecallScope, goal, mode int) State {
 	scope.GroupIDs = append([]int64(nil), scope.GroupIDs...)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	s := &State{NotebookID: notebookID, Scope: scope, StartedAt: time.Now()}
+	s := &State{NotebookID: notebookID, Scope: scope, Goal: goal, Mode: mode, StartedAt: time.Now()}
 	m.states[userID] = s
 	return cloneState(s)
 }

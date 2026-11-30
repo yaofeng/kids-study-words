@@ -19,6 +19,39 @@ func TestManagerDoubleAnswerRejected(t *testing.T) {
 	}
 }
 
+func TestManagerStoresGoalAndMode(t *testing.T) {
+	m := NewManager()
+	st := m.Start(1, 10, store.RecallScope{Kind: store.ScopeAll}, 40, 2)
+	if st.Goal != 40 || st.Mode != 2 {
+		t.Fatalf("state=%+v", st)
+	}
+}
+
+func TestManagerGoalReached(t *testing.T) {
+	m := NewManager()
+	m.Start(1, 10, store.RecallScope{Kind: store.ScopeAll}, 2, 1)
+	if _, err := m.Answer(1, 10, 1, true); err != nil {
+		t.Fatal(err)
+	}
+	if st := m.Snapshot(1); st.GoalReached() {
+		t.Fatalf("reached too early: %+v", st)
+	}
+	if _, err := m.Answer(1, 10, 2, false); err != nil {
+		t.Fatal(err)
+	}
+	if st := m.Snapshot(1); !st.GoalReached() || st.RevealMode() {
+		t.Fatalf("state=%+v", st)
+	}
+}
+
+func TestManagerBeginHasNoGoal(t *testing.T) {
+	m := NewManager()
+	st := m.Begin(1, 10)
+	if st.Goal != 0 || st.GoalReached() {
+		t.Fatalf("state=%+v", st)
+	}
+}
+
 func TestManagerCountsAndNotebookSwitch(t *testing.T) {
 	m := NewManager()
 	st := m.Begin(1, 10)
@@ -85,14 +118,14 @@ func TestManagerRoundStartedAt(t *testing.T) {
 func TestManagerStartSetsScopeAndResets(t *testing.T) {
 	m := NewManager()
 	scope := store.RecallScope{Kind: store.ScopeGroups, GroupIDs: []int64{2, 1}}
-	s := m.Start(1, 10, scope)
+	s := m.Start(1, 10, scope, 0, 0)
 	if s.NotebookID != 10 || s.Scope.Kind != store.ScopeGroups || len(s.Scope.GroupIDs) != 2 {
 		t.Fatalf("state=%+v", s)
 	}
 	if _, err := m.Answer(1, 10, 5, true); err != nil {
 		t.Fatal(err)
 	}
-	s = m.Start(1, 10, store.RecallScope{Kind: store.ScopeProficiency, MaxProficiency: 6})
+	s = m.Start(1, 10, store.RecallScope{Kind: store.ScopeProficiency, MaxProficiency: 6}, 0, 0)
 	if s.Known != 0 || s.Unknown != 0 || s.Scope.Kind != store.ScopeProficiency || s.Scope.MaxProficiency != 6 {
 		t.Fatalf("restart should reset: %+v", s)
 	}
@@ -100,7 +133,7 @@ func TestManagerStartSetsScopeAndResets(t *testing.T) {
 
 func TestManagerBeginKeepsActiveScope(t *testing.T) {
 	m := NewManager()
-	m.Start(1, 10, store.RecallScope{Kind: store.ScopeGroups, GroupIDs: []int64{3}})
+	m.Start(1, 10, store.RecallScope{Kind: store.ScopeGroups, GroupIDs: []int64{3}}, 0, 0)
 	s := m.Begin(1, 10)
 	if s.Scope.Kind != store.ScopeGroups || len(s.Scope.GroupIDs) != 1 {
 		t.Fatalf("begin should keep scope: %+v", s)
@@ -114,7 +147,7 @@ func TestManagerBeginKeepsActiveScope(t *testing.T) {
 func TestManagerScopeGroupsAreCopied(t *testing.T) {
 	m := NewManager()
 	ids := []int64{4, 5}
-	m.Start(1, 10, store.RecallScope{Kind: store.ScopeGroups, GroupIDs: ids})
+	m.Start(1, 10, store.RecallScope{Kind: store.ScopeGroups, GroupIDs: ids}, 0, 0)
 	ids[0] = 99
 	s := m.Snapshot(1)
 	s.Scope.GroupIDs[0] = 100
