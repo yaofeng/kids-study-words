@@ -44,7 +44,8 @@
 
 
 {{define "nav"}}
-<nav class="app-nav" aria-label="主导航">
+<nav class="app-nav" aria-label="主导航" data-active="{{.Active}}">
+  <span class="nav-droplet" aria-hidden="true"></span>
   <a href="/lookup" class="nav-link{{if eq .Active "lookup"}} is-active{{end}}">
     <span class="nav-icon" aria-hidden="true">{{template "icon_search"}}</span><span class="nav-label">查词</span>
   </a>

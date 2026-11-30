@@ -204,3 +204,63 @@ document.addEventListener('click', async (event) => {
   }
 });
 
+// The bottom nav's liquid-glass droplet. CSS places it on the active tab (see
+// .nav-droplet in input.css); here we add the squash-and-stretch glide. Tab
+// clicks are full-page navigations, so the animation usually plays on page
+// load: from the previously visited tab, remembered in localStorage, to the
+// server-rendered active one.
+const NAV_DROPLET_KEY = 'navDropletIndex';
+
+function navDropletIndex(nav) {
+  const links = Array.from(nav.querySelectorAll('a'));
+  return links.indexOf(nav.querySelector('a.is-active'));
+}
+
+function glideNavDroplet(nav, fromIndex, toIndex) {
+  const droplet = nav.querySelector('.nav-droplet');
+  const links = nav.querySelectorAll('a');
+  if (!droplet || fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) return;
+  if (fromIndex >= links.length || toIndex >= links.length) return;
+  if (window.matchMedia('(min-width: 768px)').matches) return;
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (typeof droplet.animate !== 'function') return;
+  const step = links[0].getBoundingClientRect().width;
+  if (!step) return;
+  const delta = (fromIndex - toIndex) * step;
+  droplet.animate([
+    { transform: `translateX(${delta}px) scale(1, 1)`, easing: 'cubic-bezier(.45,.05,.6,.4)' },
+    { transform: `translateX(${delta / 2}px) scale(1.18, .86)`, offset: .38, easing: 'cubic-bezier(.3,.5,.5,1)' },
+    { transform: 'translateX(0px) scale(1.22, .8)', offset: .66, easing: 'cubic-bezier(.3,.7,.4,1)' },
+    { transform: 'translateX(0px) scale(.96, 1.05)', offset: .85, easing: 'cubic-bezier(.35,0,.3,1)' },
+    { transform: 'translateX(0px) scale(1, 1)' }
+  ], { duration: 430 });
+}
+
+document.addEventListener('click', (event) => {
+  const link = event.target.closest('.app-nav a');
+  if (!link || link.classList.contains('is-active')) return;
+  const nav = link.closest('.app-nav');
+  const links = Array.from(nav.querySelectorAll('a'));
+  const next = links.indexOf(link);
+  // Play right away in case the navigation is slow to respond.
+  glideNavDroplet(nav, navDropletIndex(nav), next);
+  try {
+    localStorage.setItem(NAV_DROPLET_KEY, String(next));
+  } catch {}
+});
+
+{
+  const nav = document.querySelector('.app-nav');
+  if (nav) {
+    let previous = NaN;
+    try {
+      const raw = localStorage.getItem(NAV_DROPLET_KEY);
+      if (raw !== null) previous = Number(raw);
+    } catch {}
+    glideNavDroplet(nav, Number.isFinite(previous) ? previous : -1, navDropletIndex(nav));
+    try {
+      localStorage.setItem(NAV_DROPLET_KEY, String(navDropletIndex(nav)));
+    } catch {}
+  }
+}
+
