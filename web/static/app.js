@@ -204,63 +204,56 @@ document.addEventListener('click', async (event) => {
   }
 });
 
-// The bottom nav's liquid-glass droplet. CSS places it on the active tab (see
-// .nav-droplet in input.css); here we add the squash-and-stretch glide. Tab
-// clicks are full-page navigations, so the animation usually plays on page
-// load: from the previously visited tab, remembered in localStorage, to the
-// server-rendered active one.
-const NAV_DROPLET_KEY = 'navDropletIndex';
-
-function navDropletIndex(nav) {
-  const links = Array.from(nav.querySelectorAll('a'));
-  return links.indexOf(nav.querySelector('a.is-active'));
-}
-
-function glideNavDroplet(nav, fromIndex, toIndex) {
+// The bottom nav's liquid-glass droplet. Tab clicks are full-page navigations,
+// and a navigation kills this page — animations included. So the click is held
+// while the droplet glides from the current tab to the tapped one (squash and
+// stretch), and the navigation commits only once the glide has landed on the
+// pixel the next page will render. Skipped — navigating immediately — for
+// reduced motion, desktop (md+, where the droplet is hidden), auxiliary
+// clicks (middle/modified), and browsers without the Web Animations API.
+function glideNavDroplet(nav, toIndex) {
   const droplet = nav.querySelector('.nav-droplet');
-  const links = nav.querySelectorAll('a');
-  if (!droplet || fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) return;
-  if (fromIndex >= links.length || toIndex >= links.length) return;
-  if (window.matchMedia('(min-width: 768px)').matches) return;
-  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  if (typeof droplet.animate !== 'function') return;
+  const links = Array.from(nav.querySelectorAll('a'));
+  if (!droplet || toIndex < 0 || toIndex >= links.length) return null;
+  if (window.matchMedia('(min-width: 768px)').matches) return null;
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return null;
+  if (typeof droplet.animate !== 'function') return null;
+  const fromIndex = links.indexOf(nav.querySelector('a.is-active'));
+  if (fromIndex < 0) return null;
+  // Tab pitch: the CSS places droplet slots at this same width apart.
   const step = links[0].getBoundingClientRect().width;
-  if (!step) return;
-  const delta = (fromIndex - toIndex) * step;
-  droplet.animate([
-    { transform: `translateX(${delta}px) scale(1, 1)`, easing: 'cubic-bezier(.45,.05,.6,.4)' },
-    { transform: `translateX(${delta / 2}px) scale(1.18, .86)`, offset: .38, easing: 'cubic-bezier(.3,.5,.5,1)' },
-    { transform: 'translateX(0px) scale(1.22, .8)', offset: .66, easing: 'cubic-bezier(.3,.7,.4,1)' },
-    { transform: 'translateX(0px) scale(.96, 1.05)', offset: .85, easing: 'cubic-bezier(.35,0,.3,1)' },
-    { transform: 'translateX(0px) scale(1, 1)' }
-  ], { duration: 430 });
+  if (!step) return null;
+  return droplet.animate([
+    { transform: 'translateX(0px) scale(1, 1)', easing: 'cubic-bezier(.45,.05,.6,.4)' },
+    { transform: `translateX(${(toIndex - fromIndex) * step * .38}px) scale(1.18, .86)`, offset: .38, easing: 'cubic-bezier(.3,.5,.5,1)' },
+    { transform: `translateX(${(toIndex - fromIndex) * step * .66}px) scale(1.22, .8)`, offset: .66, easing: 'cubic-bezier(.3,.7,.4,1)' },
+    { transform: `translateX(${(toIndex - fromIndex) * step * .85}px) scale(.96, 1.05)`, offset: .85, easing: 'cubic-bezier(.35,0,.3,1)' },
+    { transform: `translateX(${(toIndex - fromIndex) * step}px) scale(1, 1)` },
+  ], { duration: 430, fill: 'forwards' });
 }
+
+let navGlideActive = false;
 
 document.addEventListener('click', (event) => {
   const link = event.target.closest('.app-nav a');
   if (!link || link.classList.contains('is-active')) return;
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  if (navGlideActive) {
+    // A second click while gliding would race the held navigation.
+    event.preventDefault();
+    return;
+  }
   const nav = link.closest('.app-nav');
   const links = Array.from(nav.querySelectorAll('a'));
-  const next = links.indexOf(link);
-  // Play right away in case the navigation is slow to respond.
-  glideNavDroplet(nav, navDropletIndex(nav), next);
-  try {
-    localStorage.setItem(NAV_DROPLET_KEY, String(next));
-  } catch {}
+  const anim = glideNavDroplet(nav, links.indexOf(link));
+  if (!anim) return;
+  event.preventDefault();
+  navGlideActive = true;
+  // fill: forwards keeps the droplet on the tapped tab for the frames between
+  // animation end and the page swap, so the next page picks up seamlessly.
+  let done = false;
+  const go = () => { if (done) return; done = true; window.location.assign(link.href); };
+  anim.finished.then(go).catch(go);
+  setTimeout(go, 700); // safety net if `finished` never settles (e.g. hidden tab)
 });
-
-{
-  const nav = document.querySelector('.app-nav');
-  if (nav) {
-    let previous = NaN;
-    try {
-      const raw = localStorage.getItem(NAV_DROPLET_KEY);
-      if (raw !== null) previous = Number(raw);
-    } catch {}
-    glideNavDroplet(nav, Number.isFinite(previous) ? previous : -1, navDropletIndex(nav));
-    try {
-      localStorage.setItem(NAV_DROPLET_KEY, String(navDropletIndex(nav)));
-    } catch {}
-  }
-}
 
