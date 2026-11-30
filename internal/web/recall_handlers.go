@@ -74,6 +74,42 @@ func (s *Server) pickWord(words []store.Word, excludeID int64) *store.Word {
 	return &w
 }
 
+// summaryRedirectURL builds the summary redirect for a finished round, carrying
+// counts, scope, goal and mode so the summary's restart link can reuse them.
+func summaryRedirectURL(nb store.Notebook, st recall.State) string {
+	return "/recall/" + strconv.FormatInt(nb.ID, 10) + "/summary?known=" +
+		strconv.Itoa(st.Known) + "&unknown=" + strconv.Itoa(st.Unknown) +
+		"&goal=" + strconv.Itoa(st.Goal) + "&mode=" + strconv.Itoa(st.Mode) +
+		"&" + scopeQuery(st.Scope).Encode()
+}
+
+// redirectToSummary ends a round by pointing the client at the summary. The
+// HX-Redirect header drives htmx fragment callers; the 303 drives anything else.
+func (s *Server) redirectToSummary(w http.ResponseWriter, r *http.Request, url string) {
+	w.Header().Set("HX-Redirect", url)
+	http.Redirect(w, r, url, http.StatusSeeOther)
+}
+
+// nextWord picks the next card for an active round, recording it as the last
+// word. Reports false after rendering a failure response.
+func (s *Server) nextWord(w http.ResponseWriter, r *http.Request, nb store.Notebook, userID int64) (*store.Word, recall.State, bool) {
+	state := s.recall.Begin(userID, nb.ID)
+	words, err := s.store.ListRecallWords(r.Context(), nb.ID, state.Scope)
+	if err != nil {
+		s.fail(w, r, err)
+		return nil, recall.State{}, false
+	}
+	var word *store.Word
+	if len(words) > 0 {
+		word = s.pickWord(words, state.LastWordID)
+		if word != nil {
+			s.recall.SetLastWord(userID, word.ID)
+			state = s.recall.Snapshot(userID)
+		}
+	}
+	return word, state, true
+}
+
 func (s *Server) handleRecallPage(w http.ResponseWriter, r *http.Request) {
 	nb, ok := s.loadRecallNotebook(w, r)
 	if !ok {
@@ -81,6 +117,13 @@ func (s *Server) handleRecallPage(w http.ResponseWriter, r *http.Request) {
 	}
 	userID := currentUser(r).ID
 	state := s.recall.Begin(userID, nb.ID)
+	// A round that already hit its goal (e.g. answered the last card, then
+	// navigated away) ends here instead of serving more cards.
+	if state.GoalReached() {
+		s.recall.Reset(userID)
+		http.Redirect(w, r, summaryRedirectURL(nb, state), http.StatusSeeOther)
+		return
+	}
 	words, err := s.store.ListRecallWords(r.Context(), nb.ID, state.Scope)
 	if err != nil {
 		s.fail(w, r, err)
@@ -166,25 +209,23 @@ func (s *Server) handleRecallNext(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	userID := currentUser(r).ID
-	state := s.recall.Begin(userID, nb.ID)
-	words, err := s.store.ListRecallWords(r.Context(), nb.ID, state.Scope)
-	if err != nil {
-		s.fail(w, r, err)
+	state := s.recall.Snapshot(userID)
+	// The goal is checked on "next": the card just answered keeps its answer
+	// page (mode 1 needs to show the meaning), then the round ends.
+	if state.GoalReached() {
+		s.recall.Reset(userID)
+		s.redirectToSummary(w, r, summaryRedirectURL(nb, state))
 		return
 	}
-	var word *store.Word
-	if len(words) > 0 {
-		word = s.pickWord(words, state.LastWordID)
-		if word != nil {
-			s.recall.SetLastWord(userID, word.ID)
-			state = s.recall.Snapshot(userID)
-		}
+	word, st, ok := s.nextWord(w, r, nb, userID)
+	if !ok {
+		return
 	}
 	_ = s.renderer.fragment(w, http.StatusOK, "recall_card", recallView{
 		Notebook:       nb,
 		Word:           word,
-		State:          state,
-		ChangeScopeURL: changeScopeURL(nb.ID, state.Scope),
+		State:          st,
+		ChangeScopeURL: changeScopeURL(nb.ID, st.Scope),
 		NotebookEmpty:  nb.WordCount == 0,
 	})
 }
@@ -197,10 +238,7 @@ func (s *Server) handleRecallEnd(w http.ResponseWriter, r *http.Request) {
 	userID := currentUser(r).ID
 	state := s.recall.Snapshot(userID)
 	s.recall.Reset(userID)
-	redirect := "/recall/" + strconv.FormatInt(nb.ID, 10) + "/summary?known=" +
-		strconv.Itoa(state.Known) + "&unknown=" + strconv.Itoa(state.Unknown) +
-		"&" + scopeQuery(state.Scope).Encode()
-	http.Redirect(w, r, redirect, http.StatusSeeOther)
+	http.Redirect(w, r, summaryRedirectURL(nb, state), http.StatusSeeOther)
 }
 
 func parseCount(raw string) (int, bool) {

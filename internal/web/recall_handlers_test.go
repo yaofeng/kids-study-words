@@ -183,7 +183,7 @@ func TestRecallShowsTimerAndRoundCount(t *testing.T) {
 	tc := newAuthedTestClient(t)
 	w := tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
 	body := tc.get("/recall/" + fmt.Sprint(tc.notebook.ID)).Body.String()
-	if !strings.Contains(body, "data-round-timer") || !strings.Contains(body, "认识 0 / 0") {
+	if !strings.Contains(body, "data-round-timer") || !strings.Contains(body, "已回忆 0 词") {
 		t.Fatalf("timer or count missing: %s", body)
 	}
 	m := regexp.MustCompile(`data-start="(\d+)"`).FindStringSubmatch(body)
@@ -196,8 +196,8 @@ func TestRecallShowsTimerAndRoundCount(t *testing.T) {
 		"word_id": {fmt.Sprint(w.ID)}, "known": {"1"}, "csrf_token": {tc.csrf},
 	})
 	after := resp.Body.String()
-	if !strings.Contains(after, "认识 1 / 1") {
-		t.Fatalf("answer should count 1/1: %s", after)
+	if !strings.Contains(after, "已回忆 1 词") {
+		t.Fatalf("answer should count 1: %s", after)
 	}
 	if !strings.Contains(after, `data-start="`+start+`"`) {
 		t.Fatalf("timer restarted after answering: %s", after)
@@ -206,5 +206,68 @@ func TestRecallShowsTimerAndRoundCount(t *testing.T) {
 	next := tc.postForm(fmt.Sprintf("/recall/%d/next", tc.notebook.ID), url.Values{})
 	if !strings.Contains(next.Body.String(), `data-start="`+start+`"`) {
 		t.Fatalf("timer restarted on next card: %s", next.Body.String())
+	}
+}
+
+func TestRecallProgressShowsGoal(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	a := tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
+	tc.postForm(fmt.Sprintf("/recall/%d/start", tc.notebook.ID), url.Values{"scope": {"all"}, "goal": {"40"}})
+	// 首屏 Total=0；答完一题后片段里出现目标进度。
+	body := tc.postForm(fmt.Sprintf("/recall/%d/answer", tc.notebook.ID),
+		url.Values{"word_id": {fmt.Sprint(a.ID)}, "known": {"1"}}).Body.String()
+	if !strings.Contains(body, "第 1 / 40 词") {
+		t.Fatalf("body=%s", body)
+	}
+}
+
+func TestRecallStartInvalidGoalFallsBack(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	a := tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
+	tc.postForm(fmt.Sprintf("/recall/%d/start", tc.notebook.ID), url.Values{"scope": {"all"}, "goal": {"55"}})
+	body := tc.postForm(fmt.Sprintf("/recall/%d/answer", tc.notebook.ID),
+		url.Values{"word_id": {fmt.Sprint(a.ID)}, "known": {"1"}}).Body.String()
+	if !strings.Contains(body, "第 1 / 20 词") {
+		t.Fatalf("body=%s", body)
+	}
+}
+
+func TestRecallMode1AutoEndsAtGoal(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	a := tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
+	b := tc.seedWord(tc.notebook.ID, "pear", "n. 梨")
+	tc.postForm(fmt.Sprintf("/recall/%d/start", tc.notebook.ID), url.Values{"scope": {"all"}, "goal": {"20"}, "mode": {"1"}})
+	// goal 走白名单（20/40/60）：两词交替答满 20 题，仅第一题答对。
+	for i := 0; i < 20; i++ {
+		id := a.ID
+		if i%2 == 1 {
+			id = b.ID
+		}
+		known := "0"
+		if i == 0 {
+			known = "1"
+		}
+		if resp := tc.postForm(fmt.Sprintf("/recall/%d/answer", tc.notebook.ID), url.Values{"word_id": {fmt.Sprint(id)}, "known": {known}}); resp.Code != http.StatusOK {
+			t.Fatalf("answer %d code=%d body=%s", i, resp.Code, resp.Body.String())
+		}
+	}
+	resp := tc.postForm(fmt.Sprintf("/recall/%d/next", tc.notebook.ID), url.Values{})
+	redirect := resp.Header().Get("HX-Redirect")
+	if !strings.Contains(redirect, "/summary") || !strings.Contains(redirect, "known=1&unknown=19") {
+		t.Fatalf("redirect=%q", redirect)
+	}
+	// 旧轮必须已 Reset：直访卡片页得到全新兜底轮（无目标、0 词）。
+	fresh := tc.get(fmt.Sprintf("/recall/%d", tc.notebook.ID)).Body.String()
+	if !strings.Contains(fresh, "已回忆 0 词") {
+		t.Fatalf("round not reset: %s", fresh)
+	}
+}
+
+func TestRecallPageWithoutRoundFallsBack(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
+	body := tc.get(fmt.Sprintf("/recall/%d", tc.notebook.ID)).Body.String()
+	if !strings.Contains(body, "已回忆 0 词") || !strings.Contains(body, "认识") {
+		t.Fatalf("body=%s", body)
 	}
 }

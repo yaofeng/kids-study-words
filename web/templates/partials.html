@@ -179,7 +179,7 @@
 {{define "recall_progress"}}
 <div class="recall-progress">
   <span><span class="timer-icon" aria-hidden="true">{{template "icon_timer"}}</span> <span class="recall-timer" data-round-timer data-start="{{.State.StartedAt.Unix}}">00:00</span></span>
-  <span>认识 {{.State.Known}} / {{.State.Total}}</span>
+  <span>{{if .State.Goal}}第 {{.State.Total}} / {{.State.Goal}} 词{{else}}已回忆 {{.State.Total}} 词{{end}}</span>
 </div>
 {{end}}
 
