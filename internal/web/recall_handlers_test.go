@@ -352,3 +352,34 @@ func TestRecallMode2DoubleAnswerConflict(t *testing.T) {
 		t.Fatalf("code=%d", resp.Code)
 	}
 }
+
+func TestRecallSummaryRestartCarriesGoalAndMode(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	a := tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
+	_ = tc.seedWord(tc.notebook.ID, "pear", "n. 梨")
+	tc.postForm(fmt.Sprintf("/recall/%d/start", tc.notebook.ID), url.Values{"scope": {"all"}, "goal": {"60"}, "mode": {"2"}})
+	_ = tc.postForm(fmt.Sprintf("/recall/%d/answer", tc.notebook.ID), url.Values{"word_id": {fmt.Sprint(a.ID)}, "known": {"1"}})
+	resp := tc.postForm(fmt.Sprintf("/recall/%d/end", tc.notebook.ID), url.Values{})
+	if resp.Code != http.StatusSeeOther {
+		t.Fatalf("end code=%d", resp.Code)
+	}
+	summaryURL := resp.Header().Get("Location")
+	if !strings.Contains(summaryURL, "goal=60") || !strings.Contains(summaryURL, "mode=2") {
+		t.Fatalf("summary url=%q", summaryURL)
+	}
+	body := tc.get(summaryURL).Body.String()
+	restartIdx := strings.Index(body, "/restart?")
+	if restartIdx < 0 || !strings.Contains(body[restartIdx:restartIdx+120], "goal=60") {
+		t.Fatalf("restart link missing goal: %s", body)
+	}
+	// 走「再来一轮」后轮次保持 60 / 模式二。
+	restartURL := "/recall/" + fmt.Sprint(tc.notebook.ID) + "/restart?scope=all&goal=60&mode=2"
+	if resp := tc.get(restartURL); resp.Code != http.StatusSeeOther {
+		t.Fatalf("restart code=%d", resp.Code)
+	}
+	card := tc.get(fmt.Sprintf("/recall/%d", tc.notebook.ID)).Body.String()
+	// 「第 0 / 60 词」同时证明 goal=60 与模式二（显示词义按钮）都沿用成功。
+	if !strings.Contains(card, "显示词义") || !strings.Contains(card, "第 0 / 60 词") {
+		t.Fatalf("card=%s", card)
+	}
+}

@@ -358,6 +358,9 @@ func (s *Server) handleRecallSummary(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Carry goal/mode through so「再来一轮」restarts with the same setup.
+	goal := parseGoal(r.URL.Query().Get("goal"))
+	mode := parseMode(r.URL.Query().Get("mode"))
 	_ = s.renderer.page(w, http.StatusOK, "summary", summaryData{
 		Base:           base,
 		Notebook:       nb,
@@ -365,7 +368,7 @@ func (s *Server) handleRecallSummary(w http.ResponseWriter, r *http.Request) {
 		Unknown:        unknown,
 		Total:          known + unknown,
 		ScopeLabel:     scopeLabel(scope, groups),
-		RestartURL:     "/recall/" + strconv.FormatInt(nb.ID, 10) + "/restart?" + scopeQuery(scope).Encode(),
+		RestartURL:     "/recall/" + strconv.FormatInt(nb.ID, 10) + "/restart?" + scopeQuery(scope).Encode() + "&goal=" + strconv.Itoa(goal) + "&mode=" + strconv.Itoa(mode),
 		ChangeScopeURL: changeScopeURL(nb.ID, scope),
 	})
 }
@@ -408,7 +411,6 @@ func (s *Server) handleRecallRestart(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, startURL, http.StatusSeeOther)
 		return
 	}
-	// Temp call site: unlimited, mode 1. Task 5 parses goal/mode from the query.
-	s.recall.Start(userID, nb.ID, scope, 0, 0)
+	s.recall.Start(userID, nb.ID, scope, parseGoal(r.URL.Query().Get("goal")), parseMode(r.URL.Query().Get("mode")))
 	http.Redirect(w, r, "/recall/"+strconv.FormatInt(nb.ID, 10), http.StatusSeeOther)
 }
