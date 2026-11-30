@@ -271,3 +271,84 @@ func TestRecallPageWithoutRoundFallsBack(t *testing.T) {
 		t.Fatalf("body=%s", body)
 	}
 }
+
+// startMode2 begins a mode-2 round through the real start endpoint.
+func startMode2(t *testing.T, tc *testClient, goal string) {
+	t.Helper()
+	tc.postForm(fmt.Sprintf("/recall/%d/start", tc.notebook.ID),
+		url.Values{"scope": {"all"}, "goal": {goal}, "mode": {"2"}})
+}
+
+func TestRecallMode2CardHidesMeaning(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
+	startMode2(t, tc, "40")
+	body := tc.get(fmt.Sprintf("/recall/%d", tc.notebook.ID)).Body.String()
+	if !strings.Contains(body, "显示词义") || strings.Contains(body, "苹果") {
+		t.Fatalf("card leaks or missing reveal button: %s", body)
+	}
+}
+
+func TestRecallMode2RevealShowsMeaningWithoutCounting(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	a := tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
+	startMode2(t, tc, "40")
+	body := tc.postForm(fmt.Sprintf("/recall/%d/reveal", tc.notebook.ID),
+		url.Values{"word_id": {fmt.Sprint(a.ID)}}).Body.String()
+	if !strings.Contains(body, "苹果") || !strings.Contains(body, "不认识") || strings.Contains(body, "第 1 次") {
+		t.Fatalf("reveal body=%s", body)
+	}
+}
+
+func TestRecallMode2AnswerAdvancesCard(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	a := tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
+	_ = tc.seedWord(tc.notebook.ID, "pear", "n. 梨")
+	startMode2(t, tc, "40")
+	body := tc.postForm(fmt.Sprintf("/recall/%d/answer", tc.notebook.ID),
+		url.Values{"word_id": {fmt.Sprint(a.ID)}, "known": {"1"}}).Body.String()
+	if !strings.Contains(body, "显示词义") || strings.Contains(body, "第 1 次") {
+		t.Fatalf("should land on next card: %s", body)
+	}
+}
+
+func TestRecallMode2AutoEndsAtGoal(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	a := tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
+	b := tc.seedWord(tc.notebook.ID, "pear", "n. 梨")
+	startMode2(t, tc, "20")
+	// goal 走白名单：两词交替答满 20 题，最后一题的响应即携带总结页跳转。
+	for i := 0; i < 20; i++ {
+		id := a.ID
+		if i%2 == 1 {
+			id = b.ID
+		}
+		known := "0"
+		if i == 0 {
+			known = "1"
+		}
+		resp := tc.postForm(fmt.Sprintf("/recall/%d/answer", tc.notebook.ID), url.Values{"word_id": {fmt.Sprint(id)}, "known": {known}})
+		if i == 19 {
+			if redirect := resp.Header().Get("HX-Redirect"); !strings.Contains(redirect, "/summary") || !strings.Contains(redirect, "known=1&unknown=19") {
+				t.Fatalf("redirect=%q", redirect)
+			}
+		} else if resp.Code != http.StatusOK {
+			t.Fatalf("answer %d code=%d body=%s", i, resp.Code, resp.Body.String())
+		}
+	}
+	// 旧轮必须已 Reset：直访卡片页得到全新兜底轮。
+	if body := tc.get(fmt.Sprintf("/recall/%d", tc.notebook.ID)).Body.String(); !strings.Contains(body, "已回忆 0 词") {
+		t.Fatalf("round not reset: %s", body)
+	}
+}
+
+func TestRecallMode2DoubleAnswerConflict(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	a := tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
+	_ = tc.seedWord(tc.notebook.ID, "pear", "n. 梨")
+	startMode2(t, tc, "20")
+	_ = tc.postForm(fmt.Sprintf("/recall/%d/answer", tc.notebook.ID), url.Values{"word_id": {fmt.Sprint(a.ID)}, "known": {"1"}})
+	if resp := tc.postForm(fmt.Sprintf("/recall/%d/answer", tc.notebook.ID), url.Values{"word_id": {fmt.Sprint(a.ID)}, "known": {"1"}}); resp.Code != http.StatusConflict {
+		t.Fatalf("code=%d", resp.Code)
+	}
+}

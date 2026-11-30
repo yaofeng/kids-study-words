@@ -155,3 +155,19 @@ func TestManagerScopeGroupsAreCopied(t *testing.T) {
 		t.Fatalf("state should not share the caller's slice: %v", got)
 	}
 }
+
+func TestManagerRevealModeRejectsStaleWord(t *testing.T) {
+	m := NewManager()
+	m.Start(1, 10, store.RecallScope{Kind: store.ScopeAll}, 20, 2)
+	if _, err := m.Answer(1, 10, 1, true); err != nil {
+		t.Fatal(err)
+	}
+	// 卡片前进到词 2 后，迟到的词 1 答案必须被拒绝，防止双击重复计数。
+	m.SetLastWord(1, 2)
+	if _, err := m.Answer(1, 10, 1, true); !errors.Is(err, ErrAlreadyAnswered) {
+		t.Fatalf("stale answer got %v", err)
+	}
+	if st, err := m.Answer(1, 10, 2, false); err != nil || st.Known != 1 || st.Unknown != 1 {
+		t.Fatalf("state=%+v err=%v", st, err)
+	}
+}

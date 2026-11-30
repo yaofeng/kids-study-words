@@ -191,6 +191,14 @@
     <div class="recall-word" lang="en" data-speak-auto="{{.Word.Word}}">{{.Word.Word}}</div>
     <button class="word-speak" type="button" data-speak="{{.Word.Word}}" aria-label="朗读单词「{{.Word.Word}}」" title="再读一遍">{{template "icon_sound"}}</button>
   </div>
+  {{if .State.RevealMode}}
+  <div class="recall-actions">
+    <button class="btn btn-primary btn-block" type="button"
+            hx-post="/recall/{{$.Notebook.ID}}/reveal"
+            hx-vals='{"word_id":"{{.Word.ID}}"}'
+            hx-target="#recall-card" hx-swap="outerHTML">显示词义</button>
+  </div>
+  {{else}}
   <div class="recall-actions">
     <button class="btn btn-unknown" type="button"
             hx-post="/recall/{{$.Notebook.ID}}/answer"
@@ -201,6 +209,7 @@
             hx-vals='{"word_id":"{{.Word.ID}}","known":"1"}'
             hx-target="#recall-card" hx-swap="outerHTML">认识</button>
   </div>
+  {{end}}
   {{else if .NotebookEmpty}}
   <p class="empty-recall">这个生词本还没有单词。</p>
   <div class="detail-actions center-actions">
@@ -246,6 +255,32 @@
   <button class="btn btn-primary btn-block" type="button"
           hx-post="/recall/{{.Notebook.ID}}/next"
           hx-target="#recall-card" hx-swap="outerHTML">下一个</button>
+</article>
+{{end}}
+
+{{define "recall_reveal"}}
+<article class="recall-card recall-answer" id="recall-card">
+  {{template "recall_progress" .}}
+  <div class="recall-word-row">
+    <div class="recall-word" lang="en">{{.Word.Word}}</div>
+    <button class="word-speak" type="button" data-speak="{{.Word.Word}}" aria-label="朗读单词「{{.Word.Word}}」" title="再读一遍">{{template "icon_sound"}}</button>
+  </div>
+  {{if .Word.Phonetic}}<p class="word-phonetic">{{.Word.Phonetic}}</p>{{end}}
+  {{if .Word.Translation}}
+  <ul class="translation-lines">
+    {{range Lines .Word.Translation}}<li>{{.}}</li>{{end}}
+  </ul>
+  {{end}}
+  <div class="recall-actions">
+    <button class="btn btn-unknown" type="button"
+            hx-post="/recall/{{.Notebook.ID}}/answer"
+            hx-vals='{"word_id":"{{.Word.ID}}","known":"0"}'
+            hx-target="#recall-card" hx-swap="outerHTML">不认识</button>
+    <button class="btn btn-known" type="button"
+            hx-post="/recall/{{.Notebook.ID}}/answer"
+            hx-vals='{"word_id":"{{.Word.ID}}","known":"1"}'
+            hx-target="#recall-card" hx-swap="outerHTML">认识</button>
+  </div>
 </article>
 {{end}}
 

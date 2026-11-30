@@ -195,11 +195,65 @@ func (s *Server) handleRecallAnswer(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	// Mode 2 (reveal first): the answer click itself advances — straight to
+	// the next card, or to the summary when this answer hit the goal.
+	if state.RevealMode() {
+		if state.GoalReached() {
+			s.recall.Reset(userID)
+			s.redirectToSummary(w, r, summaryRedirectURL(nb, state))
+			return
+		}
+		next, st, ok := s.nextWord(w, r, nb, userID)
+		if !ok {
+			return
+		}
+		_ = s.renderer.fragment(w, http.StatusOK, "recall_card", recallView{
+			Notebook:       nb,
+			Word:           next,
+			State:          st,
+			ChangeScopeURL: changeScopeURL(nb.ID, st.Scope),
+			NotebookEmpty:  nb.WordCount == 0,
+		})
+		return
+	}
 	_ = s.renderer.fragment(w, http.StatusOK, "recall_answer", recallView{
 		Notebook: nb,
 		Word:     &word,
 		State:    state,
 		Log:      &log,
+	})
+}
+
+// handleRecallReveal shows the meaning for a reveal-mode card without
+// counting an answer.
+func (s *Server) handleRecallReveal(w http.ResponseWriter, r *http.Request) {
+	nb, ok := s.loadRecallNotebook(w, r)
+	if !ok {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		s.renderError(w, r, http.StatusBadRequest, "表单格式不对。")
+		return
+	}
+	wordID, ok := parseID(r.PostForm.Get("word_id"))
+	if !ok {
+		http.Error(w, "缺少单词", http.StatusBadRequest)
+		return
+	}
+	word, err := s.store.WordByID(r.Context(), nb.ID, wordID)
+	if errors.Is(err, store.ErrNotFound) {
+		s.renderError(w, r, http.StatusNotFound, "单词不存在。")
+		return
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	state := s.recall.Snapshot(currentUser(r).ID)
+	_ = s.renderer.fragment(w, http.StatusOK, "recall_reveal", recallView{
+		Notebook: nb,
+		Word:     &word,
+		State:    state,
 	})
 }
 

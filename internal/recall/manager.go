@@ -123,6 +123,12 @@ func (m *Manager) Answer(userID, notebookID, wordID int64, known bool) (State, e
 	if s.AnsweredWordID == wordID {
 		return *s, ErrAlreadyAnswered
 	}
+	// Mode 2 advances the card right after an answer; a late second click for
+	// the previous card must not count again. Only applies once a card has
+	// actually been served (LastWordID 0 = nothing served yet).
+	if s.RevealMode() && s.LastWordID != 0 && s.LastWordID != wordID {
+		return *s, ErrAlreadyAnswered
+	}
 	if known {
 		s.Known++
 	} else {
