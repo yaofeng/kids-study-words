@@ -83,10 +83,18 @@ func summaryRedirectURL(nb store.Notebook, st recall.State) string {
 		"&" + scopeQuery(st.Scope).Encode()
 }
 
-// redirectToSummary ends a round by pointing the client at the summary. The
-// HX-Redirect header drives htmx fragment callers; the 303 drives anything else.
+// redirectToSummary ends a round by pointing the client at the summary. An
+// htmx request gets 200 + HX-Redirect; anything else gets a 303. Both must
+// never be set together: an XHR follows the 303 transparently, and only the
+// final response's headers are visible to JS — htmx would never see
+// HX-Redirect and would swap the summary into the card slot instead of
+// navigating.
 func (s *Server) redirectToSummary(w http.ResponseWriter, r *http.Request, url string) {
-	w.Header().Set("HX-Redirect", url)
+	if r.Header.Get("HX-Request") == "true" {
+		w.Header().Set("HX-Redirect", url)
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	http.Redirect(w, r, url, http.StatusSeeOther)
 }
 

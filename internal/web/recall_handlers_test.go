@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"strings"
@@ -232,13 +233,12 @@ func TestRecallStartInvalidGoalFallsBack(t *testing.T) {
 	}
 }
 
-func TestRecallMode1AutoEndsAtGoal(t *testing.T) {
-	tc := newAuthedTestClient(t)
-	a := tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
-	b := tc.seedWord(tc.notebook.ID, "pear", "n. 梨")
-	tc.postForm(fmt.Sprintf("/recall/%d/start", tc.notebook.ID), url.Values{"scope": {"all"}, "goal": {"20"}, "mode": {"1"}})
-	// goal 走白名单（20/40/60）：两词交替答满 20 题，仅第一题答对。
-	for i := 0; i < 20; i++ {
+// answerAlternating answers n cards alternating a/b, known on the first only.
+// Works for both modes: mode 1 counts without advancing, mode 2 advances per
+// answer. The caller adds interleaved 下一个 requests if the flow needs them.
+func answerAlternating(t *testing.T, tc *testClient, a, b store.Word, n int) {
+	t.Helper()
+	for i := 0; i < n; i++ {
 		id := a.ID
 		if i%2 == 1 {
 			id = b.ID
@@ -251,15 +251,57 @@ func TestRecallMode1AutoEndsAtGoal(t *testing.T) {
 			t.Fatalf("answer %d code=%d body=%s", i, resp.Code, resp.Body.String())
 		}
 	}
+}
+
+// postFormHX posts a form the way htmx does: HX-Request header, CSRF in body.
+func postFormHX(t *testing.T, tc *testClient, path string, form url.Values) *httptest.ResponseRecorder {
+	t.Helper()
+	form.Set("csrf_token", tc.csrf)
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("HX-Request", "true")
+	return tc.do(req)
+}
+
+func TestRecallMode1AutoEndsAtGoal(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	a := tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
+	b := tc.seedWord(tc.notebook.ID, "pear", "n. 梨")
+	tc.postForm(fmt.Sprintf("/recall/%d/start", tc.notebook.ID), url.Values{"scope": {"all"}, "goal": {"20"}, "mode": {"1"}})
+	// goal 走白名单（20/40/60）：两词交替答满 20 题，仅第一题答对。
+	answerAlternating(t, tc, a, b, 20)
+	// 非 htmx 客户端：303 + Location，且绝不夹带 HX-Redirect。
 	resp := tc.postForm(fmt.Sprintf("/recall/%d/next", tc.notebook.ID), url.Values{})
-	redirect := resp.Header().Get("HX-Redirect")
-	if !strings.Contains(redirect, "/summary") || !strings.Contains(redirect, "known=1&unknown=19") {
-		t.Fatalf("redirect=%q", redirect)
+	if resp.Code != http.StatusSeeOther || !strings.Contains(resp.Header().Get("Location"), "/summary?known=1&unknown=19") {
+		t.Fatalf("code=%d location=%q", resp.Code, resp.Header().Get("Location"))
+	}
+	if hx := resp.Header().Get("HX-Redirect"); hx != "" {
+		t.Fatalf("plain request must not get HX-Redirect, got %q", hx)
 	}
 	// 旧轮必须已 Reset：直访卡片页得到全新兜底轮（无目标、0 词）。
 	fresh := tc.get(fmt.Sprintf("/recall/%d", tc.notebook.ID)).Body.String()
 	if !strings.Contains(fresh, "已回忆 0 词") {
 		t.Fatalf("round not reset: %s", fresh)
+	}
+}
+
+func TestRecallAutoEndHtmxChannel(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	a := tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
+	b := tc.seedWord(tc.notebook.ID, "pear", "n. 梨")
+	tc.postForm(fmt.Sprintf("/recall/%d/start", tc.notebook.ID), url.Values{"scope": {"all"}, "goal": {"20"}, "mode": {"1"}})
+	answerAlternating(t, tc, a, b, 20)
+	// htmx 通道：200 + HX-Redirect，绝不返回 303 —— XHR 会静默跟随 303，
+	// htmx 就永远收不到 HX-Redirect，会把总结页嵌进卡片位。
+	resp := postFormHX(t, tc, fmt.Sprintf("/recall/%d/next", tc.notebook.ID), url.Values{})
+	if resp.Code != http.StatusOK || !strings.Contains(resp.Header().Get("HX-Redirect"), "/summary?known=1&unknown=19") {
+		t.Fatalf("code=%d hx-redirect=%q", resp.Code, resp.Header().Get("HX-Redirect"))
+	}
+	if loc := resp.Header().Get("Location"); loc != "" {
+		t.Fatalf("htmx response must not carry Location, got %q", loc)
+	}
+	if strings.Contains(resp.Body.String(), "这一轮结束啦") {
+		t.Fatal("htmx response must not inline the summary page")
 	}
 }
 
@@ -317,24 +359,12 @@ func TestRecallMode2AutoEndsAtGoal(t *testing.T) {
 	a := tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
 	b := tc.seedWord(tc.notebook.ID, "pear", "n. 梨")
 	startMode2(t, tc, "20")
-	// goal 走白名单：两词交替答满 20 题，最后一题的响应即携带总结页跳转。
-	for i := 0; i < 20; i++ {
-		id := a.ID
-		if i%2 == 1 {
-			id = b.ID
-		}
-		known := "0"
-		if i == 0 {
-			known = "1"
-		}
-		resp := tc.postForm(fmt.Sprintf("/recall/%d/answer", tc.notebook.ID), url.Values{"word_id": {fmt.Sprint(id)}, "known": {known}})
-		if i == 19 {
-			if redirect := resp.Header().Get("HX-Redirect"); !strings.Contains(redirect, "/summary") || !strings.Contains(redirect, "known=1&unknown=19") {
-				t.Fatalf("redirect=%q", redirect)
-			}
-		} else if resp.Code != http.StatusOK {
-			t.Fatalf("answer %d code=%d body=%s", i, resp.Code, resp.Body.String())
-		}
+	// goal 走白名单：两词交替答满 20 题，第 20 题以 htmx 方式作答，
+	// 响应即 200 + HX-Redirect 跳总结页（绝不内联总结页）。
+	answerAlternating(t, tc, a, b, 19)
+	hx := postFormHX(t, tc, fmt.Sprintf("/recall/%d/answer", tc.notebook.ID), url.Values{"word_id": {fmt.Sprint(b.ID)}, "known": {"0"}})
+	if hx.Code != http.StatusOK || !strings.Contains(hx.Header().Get("HX-Redirect"), "/summary?known=1&unknown=19") {
+		t.Fatalf("code=%d hx-redirect=%q", hx.Code, hx.Header().Get("HX-Redirect"))
 	}
 	// 旧轮必须已 Reset：直访卡片页得到全新兜底轮。
 	if body := tc.get(fmt.Sprintf("/recall/%d", tc.notebook.ID)).Body.String(); !strings.Contains(body, "已回忆 0 词") {
