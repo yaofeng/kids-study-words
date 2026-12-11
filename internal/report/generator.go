@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -180,20 +181,67 @@ func (g *Generator) GenerateUserDate(ctx context.Context, userID int64, date tim
 		return Outcome{}, err
 	}
 
-	raw, err := g.complete(ctx, SystemPrompt, userPrompt)
-	if err != nil {
-		return g.recordError(ctx, userID, dateStr, cutoff, opts.Trigger, err)
-	}
-	result, parseErr := ParseResult([]byte(raw), in)
-	if parseErr != nil {
-		raw, err = g.complete(ctx, SystemPrompt, userPrompt+"\n\n"+RepairInstruction)
+	var result Result
+	streaming := opts.OnEvent != nil && opts.Trigger == TriggerManual
+	if streaming {
+		raw, emitted, err := g.streamComplete(ctx, userPrompt, in, opts.OnEvent)
+		if err != nil {
+			if ctx.Err() != nil {
+				return Outcome{Status: "canceled", ReportDate: dateStr}, ctx.Err()
+			}
+			if emitted {
+				opts.OnEvent(StreamEvent{Type: "reset"})
+			}
+			if isNoRepairStreamError(err) {
+				return g.recordError(ctx, userID, dateStr, cutoff, opts.Trigger, err)
+			}
+			// Interrupted stream: the accumulated JSON is incomplete, so treat
+			// it as a parse failure and repair with one non-stream call.
+			raw, err = g.complete(ctx, SystemPrompt, userPrompt+"\n\n"+RepairInstruction)
+			if err != nil {
+				return g.recordError(ctx, userID, dateStr, cutoff, opts.Trigger, err)
+			}
+			var parseErr error
+			result, parseErr = ParseResult([]byte(raw), in)
+			if parseErr != nil {
+				return g.recordFailure(ctx, userID, dateStr, cutoff, opts.Trigger,
+					store.ReportStatusParseError, parseErr)
+			}
+		} else {
+			var parseErr error
+			result, parseErr = ParseResult([]byte(raw), in)
+			if parseErr != nil {
+				if emitted {
+					opts.OnEvent(StreamEvent{Type: "reset"})
+				}
+				raw, err = g.complete(ctx, SystemPrompt, userPrompt+"\n\n"+RepairInstruction)
+				if err != nil {
+					return g.recordError(ctx, userID, dateStr, cutoff, opts.Trigger, err)
+				}
+				result, parseErr = ParseResult([]byte(raw), in)
+				if parseErr != nil {
+					return g.recordFailure(ctx, userID, dateStr, cutoff, opts.Trigger,
+						store.ReportStatusParseError, parseErr)
+				}
+			}
+		}
+	} else {
+		raw, err := g.complete(ctx, SystemPrompt, userPrompt)
 		if err != nil {
 			return g.recordError(ctx, userID, dateStr, cutoff, opts.Trigger, err)
 		}
+		var parseErr error
 		result, parseErr = ParseResult([]byte(raw), in)
 		if parseErr != nil {
-			return g.recordFailure(ctx, userID, dateStr, cutoff, opts.Trigger,
-				store.ReportStatusParseError, parseErr)
+			raw, err = g.complete(ctx, SystemPrompt, userPrompt+"\n\n"+RepairInstruction)
+			if err != nil {
+				return g.recordError(ctx, userID, dateStr, cutoff, opts.Trigger, err)
+			}
+			result, parseErr = ParseResult([]byte(raw), in)
+			if parseErr != nil {
+				return g.recordFailure(ctx, userID, dateStr, cutoff, opts.Trigger,
+					store.ReportStatusParseError, parseErr)
+			}
 		}
 	}
 
@@ -236,6 +284,62 @@ func (g *Generator) GenerateUserDate(ctx context.Context, userID int64, date tim
 		return Outcome{}, err
 	}
 	return Outcome{Status: store.ReportStatusSuccess, ReportDate: dateStr}, nil
+}
+
+// streamComplete runs the streaming request, feeding only parsed field events
+// to emit. A retryable status is retried once only while nothing was emitted;
+// the caller handles a broken or invalid stream.
+func (g *Generator) streamComplete(ctx context.Context, userPrompt string, in Input, emit func(StreamEvent)) (string, bool, error) {
+	var raw strings.Builder
+	emitted := false
+	extractor := NewFieldExtractor(CandidateIndex(in), NotebookNames(in), func(ev StreamEvent) {
+		emitted = true
+		emit(ev)
+	})
+
+	call := func(ext *FieldExtractor) error {
+		cctx, cancel := context.WithTimeout(ctx, g.requestTimeout)
+		defer cancel()
+		return g.ai.CompleteStream(cctx, SystemPrompt, userPrompt, func(delta string) error {
+			raw.WriteString(delta)
+			ext.Write(delta)
+			return nil
+		})
+	}
+	err := call(extractor)
+	var se *ai.StatusError
+	if errors.As(err, &se) && se.Retryable() && !emitted {
+		select {
+		case <-time.After(g.retryDelay):
+		case <-ctx.Done():
+			return raw.String(), emitted, ctx.Err()
+		}
+		raw.Reset()
+		extractor = NewFieldExtractor(CandidateIndex(in), NotebookNames(in), func(ev StreamEvent) {
+			emitted = true
+			emit(ev)
+		})
+		err = call(extractor)
+	}
+	if err != nil {
+		return raw.String(), emitted, err
+	}
+	extractor.Close()
+	return raw.String(), emitted, nil
+}
+
+// isNoRepairStreamError reports errors that should not trigger a repair call:
+// model status errors and timeouts. A broken stream, by contrast, is repaired.
+func isNoRepairStreamError(err error) bool {
+	var se *ai.StatusError
+	if errors.As(err, &se) {
+		return true
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
 // complete runs one non-streaming request, retrying a retryable status once.
