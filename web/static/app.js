@@ -304,11 +304,11 @@ function startReportStream(url, force) {
     }
     switch (ev.type) {
       case 'score':
-        if (score) score.textContent = ev.value;
+        if (score) score.textContent = ev.value ?? 0;
         if (fields) fields.hidden = false;
         break;
       case 'newly_learned_count':
-        if (learned) learned.textContent = ev.value;
+        if (learned) learned.textContent = ev.value ?? 0;
         if (fields) fields.hidden = false;
         break;
       case 'comment_delta':

@@ -337,7 +337,7 @@ func (s *Server) streamReport(w http.ResponseWriter, r *http.Request, dateStr st
 		if r.Context().Err() != nil {
 			return
 		}
-		if err := enc.Encode(ev); err == nil && flusher != nil {
+		if err := encodeReportEvent(enc, ev); err == nil && flusher != nil {
 			flusher.Flush()
 		}
 	}
@@ -364,6 +364,20 @@ func (s *Server) streamReport(w http.ResponseWriter, r *http.Request, dateStr st
 	}
 }
 
+// encodeReportEvent writes one NDJSON event. score and newly_learned_count
+// always carry their value, because omitempty would drop a legitimate zero and
+// the browser would render it as "undefined".
+func encodeReportEvent(enc *json.Encoder, ev report.StreamEvent) error {
+	switch ev.Type {
+	case "score", "newly_learned_count":
+		return enc.Encode(struct {
+			Type  string `json:"type"`
+			Value int    `json:"value"`
+		}{Type: ev.Type, Value: ev.Value})
+	default:
+		return enc.Encode(ev)
+	}
+}
 func isReportFailureStatus(status string) bool {
 	switch status {
 	case store.ReportStatusParseError, store.ReportStatusTimeout,

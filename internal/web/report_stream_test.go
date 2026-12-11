@@ -165,6 +165,49 @@ func streamRequest(t *testing.T, tc *testClient, path string) *httptest.Response
 	return tc.do(req)
 }
 
+func TestReportStreamZeroValuesKeepValue(t *testing.T) {
+	gen := &scriptedReportGen{
+		events: []report.StreamEvent{
+			{Type: "score", Value: 0},
+			{Type: "newly_learned_count", Value: 0},
+		},
+		out: report.Outcome{Status: store.ReportStatusSuccess},
+	}
+	tc := newAuthedTestClientWithOptions(t, func(o *Options) { o.ReportGen = gen })
+	resp := streamRequest(t, tc, "/reports/today/generate")
+	sc := bufio.NewScanner(bytes.NewReader(resp.Body.Bytes()))
+	found := map[string]bool{}
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var top map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(line), &top); err != nil {
+			t.Fatalf("bad event line %q: %v", line, err)
+		}
+		var typ string
+		_ = json.Unmarshal(top["type"], &typ)
+		if typ != "score" && typ != "newly_learned_count" {
+			continue
+		}
+		raw, ok := top["value"]
+		if !ok {
+			t.Fatalf("%s event dropped its zero value: %s", typ, line)
+		}
+		if string(raw) != "0" {
+			t.Fatalf("%s value=%s, want 0", typ, raw)
+		}
+		found[typ] = true
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !found["score"] || !found["newly_learned_count"] {
+		t.Fatalf("missing zero-valued events: %v", found)
+	}
+}
+
 func TestReportStreamEmitsNDJSON(t *testing.T) {
 	ai := &streamAI{}
 	tc := newStreamingReportClient(t, ai)
@@ -251,9 +294,16 @@ func TestReportGenerateFormFallback(t *testing.T) {
 	}
 	gen.out = report.Outcome{Status: "insufficient", DistinctWords: 9, RequiredWords: 10}
 	resp = tc.postForm("/reports/today/generate", url.Values{})
+	body := resp.Body.String()
 	if resp.Code != http.StatusOK ||
-		!strings.Contains(resp.Body.String(), "今天练了 9 个词，再练 1 个就能生成报告。") {
-		t.Fatalf("insufficient code=%d body=%s", resp.Code, resp.Body.String())
+		!strings.Contains(body, "今天练了 9 个词，再练 1 个就能生成报告。") {
+		t.Fatalf("insufficient code=%d body=%s", resp.Code, body)
+	}
+	if !strings.Contains(body, "去回忆") || !strings.Contains(body, `href="/recall"`) {
+		t.Fatalf("insufficient must offer a recall link: %s", body)
+	}
+	if strings.Contains(body, "重新生成") {
+		t.Fatalf("insufficient must not offer regenerate: %s", body)
 	}
 }
 
@@ -317,6 +367,8 @@ func TestReportPageRendersLivePlaceholder(t *testing.T) {
 		"系统正在分析今天的学习情况，请稍后……",
 		`id="report-live"`,
 		`data-autostart="1"`,
+		`id="report-live-go-recall"`,
+		`href="/recall"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing %q: %s", want, body)
