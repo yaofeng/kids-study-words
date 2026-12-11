@@ -8,6 +8,35 @@ import (
 	"testing"
 )
 
+func TestSystemGroupIsReadOnly(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	_, nb, err := st.CreateFirstUser(ctx, "parent", "hash", "默认生词本")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateWordGroup(ctx, nb.ID, RecommendedGroupName); !errors.Is(err, ErrReservedGroupName) {
+		t.Fatalf("reserved name: %v", err)
+	}
+	g, err := st.CreateWordGroup(ctx, nb.ID, "普通分组")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.ExecContext(ctx, `UPDATE word_groups SET is_system = 1 WHERE id = ?`, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	u, _ := st.UserByUsername(ctx, "parent")
+	if _, err := st.RenameWordGroup(ctx, u.ID, g.ID, "新名字"); !errors.Is(err, ErrSystemGroup) {
+		t.Fatalf("rename: %v", err)
+	}
+	if err := st.DeleteWordGroup(ctx, u.ID, g.ID); !errors.Is(err, ErrSystemGroup) {
+		t.Fatalf("delete: %v", err)
+	}
+	if err := st.SetGroupWords(ctx, u.ID, g.ID, nil); !errors.Is(err, ErrSystemGroup) {
+		t.Fatalf("set words: %v", err)
+	}
+}
+
 func TestWordGroupIsSystemDefault(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()

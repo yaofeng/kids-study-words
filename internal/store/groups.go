@@ -10,6 +10,16 @@ import (
 	"unicode/utf8"
 )
 
+// RecommendedGroupName is the reserved name of the system-managed group that
+// holds the daily report's recommended words.
+const RecommendedGroupName = "推荐单词"
+
+// isReservedGroupName reports whether name normalizes to a reserved system
+// group name.
+func isReservedGroupName(name string) bool {
+	return strings.EqualFold(strings.TrimSpace(name), RecommendedGroupName)
+}
+
 // WordGroup is a named collection of words inside a notebook.
 type WordGroup struct {
 	ID           int64
@@ -87,11 +97,15 @@ func validGroupName(raw string) (string, error) {
 	return name, nil
 }
 
-// CreateWordGroup adds a group to a notebook.
+// CreateWordGroup adds a group to a notebook. The reserved system group name
+// is rejected; report generation creates that group itself.
 func (s *Store) CreateWordGroup(ctx context.Context, notebookID int64, name string) (WordGroup, error) {
 	name, err := validGroupName(name)
 	if err != nil {
 		return WordGroup{}, err
+	}
+	if isReservedGroupName(name) {
+		return WordGroup{}, ErrReservedGroupName
 	}
 	now := TimeNow()
 	res, err := s.db.ExecContext(ctx,
@@ -110,14 +124,22 @@ func (s *Store) CreateWordGroup(ctx context.Context, notebookID int64, name stri
 	return WordGroup{ID: id, NotebookID: notebookID, Name: name, CreatedAt: now, WordCount: 0}, nil
 }
 
-// RenameWordGroup renames a group the user owns.
+// RenameWordGroup renames a group the user owns. System groups are read-only
+// and the reserved system group name cannot be used.
 func (s *Store) RenameWordGroup(ctx context.Context, userID, groupID int64, name string) (WordGroup, error) {
 	name, err := validGroupName(name)
 	if err != nil {
 		return WordGroup{}, err
 	}
-	if _, err := s.WordGroupByID(ctx, userID, groupID); err != nil {
+	g, err := s.WordGroupByID(ctx, userID, groupID)
+	if err != nil {
 		return WordGroup{}, err
+	}
+	if g.IsSystem {
+		return WordGroup{}, ErrSystemGroup
+	}
+	if isReservedGroupName(name) {
+		return WordGroup{}, ErrReservedGroupName
 	}
 	if _, err := s.db.ExecContext(ctx,
 		`UPDATE word_groups SET name = ? WHERE id = ?`, name, groupID); err != nil {
@@ -168,12 +190,16 @@ func (s *Store) GroupWordIDs(ctx context.Context, userID, groupID int64) ([]int6
 
 // SetGroupWords replaces a group's members with wordIDs, which must all belong
 // to the group's notebook. Duplicate IDs are ignored; nil clears the group.
-// WordGroupByID runs before the transaction because the pool holds a single
-// connection; no s.db call may happen inside the transaction.
+// System groups are read-only. WordGroupByID runs before the transaction
+// because the pool holds a single connection; no s.db call may happen inside
+// the transaction.
 func (s *Store) SetGroupWords(ctx context.Context, userID, groupID int64, wordIDs []int64) error {
 	g, err := s.WordGroupByID(ctx, userID, groupID)
 	if err != nil {
 		return err
+	}
+	if g.IsSystem {
+		return ErrSystemGroup
 	}
 
 	ids := append([]int64(nil), wordIDs...)
@@ -251,10 +277,28 @@ func (s *Store) GroupMemberships(ctx context.Context, notebookID int64) (map[int
 	return out, rows.Err()
 }
 
-// DeleteWordGroup removes a group the user owns.
-func (s *Store) DeleteWordGroup(ctx context.Context, userID, groupID int64) error {
+// SetWordGroupSystem flips the system-managed flag on a group owned by userID.
+// Report generation sets the flag inside its own transaction; this exposes the
+// same operation to maintenance paths and tests.
+func (s *Store) SetWordGroupSystem(ctx context.Context, userID, groupID int64, system bool) error {
 	if _, err := s.WordGroupByID(ctx, userID, groupID); err != nil {
 		return err
+	}
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE word_groups SET is_system = ? WHERE id = ?`, boolInt(system), groupID); err != nil {
+		return fmt.Errorf("set word group system: %w", err)
+	}
+	return nil
+}
+
+// DeleteWordGroup removes a group the user owns. System groups are read-only.
+func (s *Store) DeleteWordGroup(ctx context.Context, userID, groupID int64) error {
+	g, err := s.WordGroupByID(ctx, userID, groupID)
+	if err != nil {
+		return err
+	}
+	if g.IsSystem {
+		return ErrSystemGroup
 	}
 	res, err := s.db.ExecContext(ctx, `DELETE FROM word_groups WHERE id = ?`, groupID)
 	if err != nil {

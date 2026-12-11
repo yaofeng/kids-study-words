@@ -169,6 +169,10 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 			s.renderNotebookDetail(w, r, nb, "added", "已经有同名的分组了。")
 			return
 		}
+		if errors.Is(err, store.ErrReservedGroupName) {
+			s.renderNotebookDetail(w, r, nb, "added", "「推荐单词」是系统分组名称，不能手动创建。")
+			return
+		}
 		s.fail(w, r, err)
 		return
 	}
@@ -206,6 +210,10 @@ func (s *Server) handleGroupEditPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if g.IsSystem {
+		http.Redirect(w, r, groupPath(nb, g), http.StatusSeeOther)
+		return
+	}
 	s.renderGroupEditPage(w, r, http.StatusOK, nb, g, "")
 }
 
@@ -231,6 +239,10 @@ func (s *Server) handleRenameGroup(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, store.ErrDuplicate):
 			s.renderGroupView(w, r, http.StatusOK, nb, g, "已经有同名的分组了。")
+		case errors.Is(err, store.ErrSystemGroup):
+			s.renderGroupView(w, r, http.StatusOK, nb, g, "系统推荐分组由学习报告自动维护，不能改名。")
+		case errors.Is(err, store.ErrReservedGroupName):
+			s.renderGroupView(w, r, http.StatusOK, nb, g, "「推荐单词」是系统分组名称，不能手动创建。")
 		case errors.Is(err, store.ErrNotFound):
 			s.renderError(w, r, http.StatusNotFound, "分组不存在。")
 		default:
@@ -252,11 +264,14 @@ func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.DeleteWordGroup(r.Context(), currentUser(r).ID, g.ID); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
+		switch {
+		case errors.Is(err, store.ErrSystemGroup):
+			s.renderGroupView(w, r, http.StatusOK, nb, g, "系统推荐分组由学习报告自动维护，不能删除。")
+		case errors.Is(err, store.ErrNotFound):
 			s.renderError(w, r, http.StatusNotFound, "分组不存在。")
-			return
+		default:
+			s.fail(w, r, err)
 		}
-		s.fail(w, r, err)
 		return
 	}
 	setFlash(w, "分组已删除。")
@@ -286,11 +301,14 @@ func (s *Server) handleSaveGroupWords(w http.ResponseWriter, r *http.Request) {
 		ids = append(ids, id)
 	}
 	if err := s.store.SetGroupWords(r.Context(), currentUser(r).ID, g.ID, ids); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
+		switch {
+		case errors.Is(err, store.ErrSystemGroup):
+			s.renderGroupView(w, r, http.StatusOK, nb, g, "系统推荐分组由学习报告自动维护，不能手动修改成员。")
+		case errors.Is(err, store.ErrNotFound):
 			s.renderGroupEditPage(w, r, http.StatusNotFound, nb, g, "有单词不属于这个生词本。")
-			return
+		default:
+			s.fail(w, r, err)
 		}
-		s.fail(w, r, err)
 		return
 	}
 	setFlash(w, "分组已更新。")

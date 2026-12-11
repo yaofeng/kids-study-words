@@ -16,6 +16,12 @@ import (
 // maxGroupWords is the most word names one add/remove call accepts.
 const maxGroupWords = 200
 
+// System-group messages shown to MCP clients.
+const (
+	systemGroupReadOnlyMsg = "「推荐单词」是系统推荐分组，不能手动修改。"
+	reservedGroupNameMsg   = "「推荐单词」是系统分组名称，不能手动创建。"
+)
+
 // ListGroupsInput is the input of list_groups.
 type ListGroupsInput struct {
 	NotebookID int64 `json:"notebook_id" jsonschema:"生词本 ID"`
@@ -145,6 +151,9 @@ func resolveGroupWords(ctx context.Context, cfg Config, userID, groupID int64, n
 	if err != nil {
 		return g, nil, nil, nil, err
 	}
+	if g.IsSystem {
+		return store.WordGroup{}, nil, nil, nil, fmt.Errorf("%s", systemGroupReadOnlyMsg)
+	}
 	if len(names) > maxGroupWords {
 		return store.WordGroup{}, nil, nil, nil, fmt.Errorf("一次最多处理 %d 个单词", maxGroupWords)
 	}
@@ -273,6 +282,9 @@ func registerGroupTools(s *mcp.Server, cfg Config, userID int64) {
 		if errors.Is(err, store.ErrDuplicate) {
 			return nil, CreateGroupOutput{}, fmt.Errorf("已经有同名的分组了")
 		}
+		if errors.Is(err, store.ErrReservedGroupName) {
+			return nil, CreateGroupOutput{}, fmt.Errorf("%s", reservedGroupNameMsg)
+		}
 		if err != nil {
 			slog.Error("create_group", "user_id", userID, "notebook_id", nb.ID, "err", err)
 			return nil, CreateGroupOutput{}, fmt.Errorf("创建分组失败，请稍后重试")
@@ -295,6 +307,12 @@ func registerGroupTools(s *mcp.Server, cfg Config, userID int64) {
 		if errors.Is(err, store.ErrDuplicate) {
 			return nil, RenameGroupOutput{}, fmt.Errorf("已经有同名的分组了")
 		}
+		if errors.Is(err, store.ErrSystemGroup) {
+			return nil, RenameGroupOutput{}, fmt.Errorf("%s", systemGroupReadOnlyMsg)
+		}
+		if errors.Is(err, store.ErrReservedGroupName) {
+			return nil, RenameGroupOutput{}, fmt.Errorf("%s", reservedGroupNameMsg)
+		}
 		if err != nil {
 			slog.Error("rename_group", "user_id", userID, "group_id", in.GroupID, "err", err)
 			return nil, RenameGroupOutput{}, fmt.Errorf("重命名分组失败，请稍后重试")
@@ -312,6 +330,8 @@ func registerGroupTools(s *mcp.Server, cfg Config, userID int64) {
 		}
 		if err := cfg.Store.DeleteWordGroup(ctx, userID, g.ID); errors.Is(err, store.ErrNotFound) {
 			return nil, DeleteGroupOutput{}, fmt.Errorf("分组不存在")
+		} else if errors.Is(err, store.ErrSystemGroup) {
+			return nil, DeleteGroupOutput{}, fmt.Errorf("%s", systemGroupReadOnlyMsg)
 		} else if err != nil {
 			slog.Error("delete_group", "user_id", userID, "group_id", g.ID, "err", err)
 			return nil, DeleteGroupOutput{}, fmt.Errorf("删除分组失败，请稍后重试")
@@ -360,6 +380,9 @@ func registerGroupTools(s *mcp.Server, cfg Config, userID int64) {
 		if err := cfg.Store.SetGroupWords(ctx, userID, g.ID, newIDs); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				return nil, AddGroupWordsOutput{}, fmt.Errorf("分组不存在")
+			}
+			if errors.Is(err, store.ErrSystemGroup) {
+				return nil, AddGroupWordsOutput{}, fmt.Errorf("%s", systemGroupReadOnlyMsg)
 			}
 			slog.Error("add_group_words: set group words", "user_id", userID, "group_id", g.ID, "err", err)
 			return nil, AddGroupWordsOutput{}, fmt.Errorf("保存分组单词失败，请稍后重试")
@@ -411,6 +434,9 @@ func registerGroupTools(s *mcp.Server, cfg Config, userID int64) {
 		if err := cfg.Store.SetGroupWords(ctx, userID, g.ID, newIDs); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				return nil, RemoveGroupWordsOutput{}, fmt.Errorf("分组不存在")
+			}
+			if errors.Is(err, store.ErrSystemGroup) {
+				return nil, RemoveGroupWordsOutput{}, fmt.Errorf("%s", systemGroupReadOnlyMsg)
 			}
 			slog.Error("remove_group_words: set group words", "user_id", userID, "group_id", g.ID, "err", err)
 			return nil, RemoveGroupWordsOutput{}, fmt.Errorf("保存分组单词失败，请稍后重试")

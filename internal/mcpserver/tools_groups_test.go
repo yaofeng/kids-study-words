@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/yaofeng/kids-study-words/internal/store"
@@ -113,5 +114,51 @@ func TestMCPGroupToolsRejectForeignGroup(t *testing.T) {
 	_ = apple
 	if res := env.call(t, "list_words", map[string]any{"notebook_id": env.Notebook.ID, "group_id": g.ID}); !res.IsError {
 		t.Fatal("cross-notebook group filter should error")
+	}
+}
+
+func TestSystemGroupMCPIsReadOnly(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	w, err := env.Store.AddWord(ctx, env.Notebook.ID, store.Word{Word: "apple"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := env.Store.CreateWordGroup(ctx, env.Notebook.ID, "普通分组")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Store.SetGroupWords(ctx, env.User.ID, g.ID, []int64{w.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Store.SetWordGroupSystem(ctx, env.User.ID, g.ID, true); err != nil {
+		t.Fatal(err)
+	}
+
+	listed := decodeOut[ListGroupsOutput](t, env.call(t, "list_groups", map[string]any{"notebook_id": env.Notebook.ID}))
+	if len(listed.Groups) != 1 || !listed.Groups[0].IsSystem {
+		t.Fatalf("listed=%+v", listed)
+	}
+	got := decodeOut[GetGroupOutput](t, env.call(t, "get_group", map[string]any{"group_id": g.ID}))
+	if !got.Group.IsSystem {
+		t.Fatalf("get_group=%+v", got.Group)
+	}
+	for _, call := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"rename_group", map[string]any{"group_id": g.ID, "name": "新名字"}},
+		{"delete_group", map[string]any{"group_id": g.ID}},
+		{"add_group_words", map[string]any{"group_id": g.ID, "words": []string{"pear"}}},
+		{"remove_group_words", map[string]any{"group_id": g.ID, "words": []string{"apple"}}},
+	} {
+		res := env.call(t, call.name, call.args)
+		if !res.IsError || !strings.Contains(toolText(res), "「推荐单词」是系统推荐分组，不能手动修改。") {
+			t.Errorf("%s should reject a system group: isError=%v text=%q", call.name, res.IsError, toolText(res))
+		}
+	}
+	res := env.call(t, "create_group", map[string]any{"notebook_id": env.Notebook.ID, "name": store.RecommendedGroupName})
+	if !res.IsError || !strings.Contains(toolText(res), "「推荐单词」是系统分组名称，不能手动创建。") {
+		t.Errorf("create_group should reject the reserved name: isError=%v text=%q", res.IsError, toolText(res))
 	}
 }

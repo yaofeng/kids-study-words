@@ -4,14 +4,16 @@
   <div class="detail-head">
     <div>
       <h1 class="page-title">编辑分组</h1>
-      <p class="page-subtitle">{{.Group.Name}} · 已选 {{.Group.WordCount}} 个单词</p>
+      <p class="page-subtitle">{{.Group.Name}} · 已选 {{.Group.WordCount}} 个单词{{if .Group.IsSystem}} · <span class="badge badge-default">系统推荐</span>{{end}}</p>
     </div>
+    {{if not .Group.IsSystem}}
     <div class="detail-actions">
       <form method="post" action="/notebooks/{{.Notebook.ID}}/groups/{{.Group.ID}}/delete">
         {{template "csrf" .}}
         <button class="btn btn-danger" type="submit" data-confirm="删除分组「{{.Group.Name}}」？单词不会被删除。">删除分组</button>
       </form>
     </div>
+    {{end}}
   </div>
 </header>
 {{if .Error}}<p class="alert alert-error" role="alert">{{.Error}}</p>{{end}}
