@@ -105,47 +105,83 @@ func (c *Client) Examples(ctx context.Context, word, translation string, forms [
 			"只输出 JSON 数组，格式：[{\"en\":\"...\",\"zh\":\"...\"}]",
 		word, translation, strings.Join(forms, ", "))
 
+	content, err := c.complete(ctx, systemPrompt, prompt, 0.4)
+	if err != nil {
+		return nil, err
+	}
+	return parseExamples(content, forms)
+}
+
+// Complete runs one non-streaming chat completion and returns the assistant
+// content unchanged.
+func (c *Client) Complete(ctx context.Context, systemPrompt, userPrompt string) (string, error) {
+	if !c.Enabled() {
+		return "", errors.New("ai: client is not configured")
+	}
+	return c.complete(ctx, systemPrompt, userPrompt, 0.4)
+}
+
+// StatusError is a non-2xx response from the chat completion endpoint.
+type StatusError struct {
+	Code int
+}
+
+// Error describes the status without exposing credentials or headers.
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("ai: service returned status %d", e.Code)
+}
+
+// Retryable reports whether a later attempt may succeed: 429 or 5xx.
+func (e *StatusError) Retryable() bool {
+	return e.Code == http.StatusTooManyRequests || (e.Code >= 500 && e.Code <= 599)
+}
+
+// complete performs the shared OpenAI-compatible chat completion request.
+func (c *Client) complete(ctx context.Context, systemPrompt, userPrompt string, temperature float64) (string, error) {
 	payload, err := json.Marshal(chatRequest{
 		Model: c.model,
 		Messages: []chatMessage{
 			{Role: "system", Content: systemPrompt},
-			{Role: "user", Content: prompt},
+			{Role: "user", Content: userPrompt},
 		},
-		Temperature: 0.4,
+		Temperature: temperature,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("ai: encode request: %w", err)
+		return "", fmt.Errorf("ai: encode request: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/chat/completions", bytes.NewReader(payload))
 	if err != nil {
-		return nil, fmt.Errorf("ai: build request: %w", err)
+		return "", fmt.Errorf("ai: build request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("ai: request failed: %w", err)
+		return "", fmt.Errorf("ai: request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
-		return nil, fmt.Errorf("ai: service returned status %d", resp.StatusCode)
+		return "", &StatusError{Code: resp.StatusCode}
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("ai: read response: %w", err)
+		return "", fmt.Errorf("ai: read response: %w", err)
+	}
+	if len(body) > maxResponseBytes {
+		return "", errors.New("ai: response too large")
 	}
 	var parsed chatResponse
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, fmt.Errorf("ai: decode response: %w", err)
+		return "", fmt.Errorf("ai: decode response: %w", err)
 	}
 	if len(parsed.Choices) == 0 || strings.TrimSpace(parsed.Choices[0].Message.Content) == "" {
-		return nil, errors.New(emptyContentErrMsg)
+		return "", errors.New(emptyContentErrMsg)
 	}
-	return parseExamples(parsed.Choices[0].Message.Content, forms)
+	return parsed.Choices[0].Message.Content, nil
 }
 
 // parseExamples pulls the JSON array out of a model reply, which is often
