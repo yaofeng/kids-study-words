@@ -1,0 +1,293 @@
+package report
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"time"
+	"unicode/utf8"
+
+	"github.com/yaofeng/kids-study-words/internal/ai"
+	"github.com/yaofeng/kids-study-words/internal/store"
+)
+
+// AI is the model client the generator needs.
+type AI interface {
+	Complete(ctx context.Context, systemPrompt, userPrompt string) (string, error)
+	CompleteStream(ctx context.Context, systemPrompt, userPrompt string, onDelta func(string) error) error
+}
+
+// Trigger says who started a generation.
+type Trigger string
+
+const (
+	TriggerScheduled Trigger = "scheduled"
+	TriggerManual    Trigger = "manual"
+)
+
+// MinDistinctWords is the smallest number of distinct answered words that can
+// produce a report.
+const MinDistinctWords = 10
+
+var (
+	ErrAIDisabled = errors.New("report: AI is not configured")
+	ErrNotDue     = errors.New("report: report day cutoff has not passed")
+)
+
+// Options controls one GenerateUserDate call.
+type Options struct {
+	Trigger Trigger
+	Cutoff  time.Time         // zero = scheduled 23:00; manual passes the click time
+	Force   bool              // manual "regenerate": recompute even after success
+	OnEvent func(StreamEvent) // nil = non-streaming
+}
+
+// Outcome summarises one generation attempt.
+type Outcome struct {
+	Status        string // store status or "insufficient"/"busy"
+	DistinctWords int
+	RequiredWords int
+	ReportDate    string
+	Revision      int
+}
+
+// Generator orchestrates report generation for one user and day.
+type Generator struct {
+	store          *store.Store
+	ai             AI
+	loc            *time.Location
+	now            func() time.Time
+	requestTimeout time.Duration
+	retryDelay     time.Duration
+	staleAfter     time.Duration
+}
+
+// NewGenerator builds a generator with production timeouts.
+func NewGenerator(st *store.Store, aiClient AI, loc *time.Location, now func() time.Time) *Generator {
+	if loc == nil {
+		loc = time.Local
+	}
+	if now == nil {
+		now = time.Now
+	}
+	return &Generator{
+		store:          st,
+		ai:             aiClient,
+		loc:            loc,
+		now:            now,
+		requestTimeout: 30 * time.Second,
+		retryDelay:     2 * time.Second,
+		staleAfter:     5 * time.Minute,
+	}
+}
+
+// GenerateUserDate generates (or skips, or fails) one user's report for date.
+func (g *Generator) GenerateUserDate(ctx context.Context, userID int64, date time.Time, opts Options) (Outcome, error) {
+	if g.ai == nil {
+		return Outcome{}, ErrAIDisabled
+	}
+	y, m, d := date.In(g.loc).Date()
+	dayStart := time.Date(y, m, d, 0, 0, 0, 0, g.loc)
+	dateStr := dayStart.Format("2006-01-02")
+	now := g.now().In(g.loc)
+
+	var cutoff time.Time
+	switch opts.Trigger {
+	case TriggerScheduled:
+		cutoff = time.Date(y, m, d, 23, 0, 0, 0, g.loc)
+		if now.Before(cutoff) {
+			return Outcome{}, ErrNotDue
+		}
+	case TriggerManual:
+		if opts.Cutoff.IsZero() {
+			cutoff = now
+		} else {
+			cutoff = opts.Cutoff.In(g.loc)
+		}
+		if cutoff.Before(dayStart) {
+			return Outcome{}, ErrNotDue
+		}
+		if cutoff.After(now) {
+			cutoff = now
+		}
+	default:
+		return Outcome{}, fmt.Errorf("report: unknown trigger %q", opts.Trigger)
+	}
+
+	existing, err := g.store.ReportByUserDate(ctx, userID, dateStr)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return Outcome{}, err
+	}
+	if err == nil && existing.Status == store.ReportStatusSuccess &&
+		existing.CutoffAt != nil && !opts.Force {
+		hasNew, err := g.store.HasRecallLogsBetween(ctx, userID, *existing.CutoffAt, cutoff)
+		if err != nil {
+			return Outcome{}, err
+		}
+		if !hasNew {
+			return Outcome{
+				Status: store.ReportStatusSuccess, ReportDate: dateStr, Revision: existing.Revision,
+			}, nil
+		}
+	}
+
+	data, err := g.store.LoadReportData(ctx, userID, date, cutoff, g.loc)
+	if err != nil {
+		return Outcome{}, err
+	}
+
+	insufficient := data.Stats.DistinctWordCount < MinDistinctWords
+	if insufficient && opts.Trigger == TriggerManual {
+		// Do not claim or write anything: the 23:00 run must still be able to
+		// produce the report later.
+		return Outcome{
+			Status: "insufficient", DistinctWords: data.Stats.DistinctWordCount,
+			RequiredWords: MinDistinctWords, ReportDate: dateStr,
+		}, nil
+	}
+
+	claimed, err := g.store.ClaimReport(ctx, store.ClaimParams{
+		UserID:     userID,
+		ReportDate: dateStr,
+		Now:        g.now().UTC(),
+		StaleAfter: g.staleAfter,
+		Force:      opts.Trigger == TriggerManual,
+		Trigger:    string(opts.Trigger),
+	})
+	if err != nil {
+		return Outcome{}, err
+	}
+	if !claimed {
+		return Outcome{Status: "busy", ReportDate: dateStr}, nil
+	}
+
+	if insufficient {
+		if err := g.store.SaveReportFailure(ctx, store.FailureParams{
+			UserID: userID, ReportDate: dateStr, Status: store.ReportStatusSkipped,
+			LastError: "distinct words < 10", CutoffAt: cutoff, Trigger: string(opts.Trigger),
+			Now: g.now().UTC(),
+		}); err != nil {
+			return Outcome{}, err
+		}
+		return Outcome{Status: store.ReportStatusSkipped, ReportDate: dateStr}, nil
+	}
+
+	in := BuildInput(data, g.loc)
+	userPrompt, err := UserPrompt(in)
+	if err != nil {
+		return Outcome{}, err
+	}
+
+	raw, err := g.complete(ctx, SystemPrompt, userPrompt)
+	if err != nil {
+		return g.recordError(ctx, userID, dateStr, cutoff, opts.Trigger, err)
+	}
+	result, parseErr := ParseResult([]byte(raw), in)
+	if parseErr != nil {
+		raw, err = g.complete(ctx, SystemPrompt, userPrompt+"\n\n"+RepairInstruction)
+		if err != nil {
+			return g.recordError(ctx, userID, dateStr, cutoff, opts.Trigger, err)
+		}
+		result, parseErr = ParseResult([]byte(raw), in)
+		if parseErr != nil {
+			return g.recordFailure(ctx, userID, dateStr, cutoff, opts.Trigger,
+				store.ReportStatusParseError, parseErr)
+		}
+	}
+
+	payload, err := json.Marshal(BuildPayload(data))
+	if err != nil {
+		return Outcome{}, err
+	}
+	positions := make(map[int64]int)
+	recs := make([]store.ReportRecommendationWrite, 0, len(result.Recommendations))
+	for _, rec := range result.Recommendations {
+		recs = append(recs, store.ReportRecommendationWrite{
+			NotebookID: rec.NotebookID, WordID: rec.WordID, Reason: rec.Reason,
+			Position: positions[rec.NotebookID],
+		})
+		positions[rec.NotebookID]++
+	}
+	err = g.store.SaveReport(ctx, store.SaveReportParams{
+		UserID:            userID,
+		ReportDate:        dateStr,
+		Score:             result.Score,
+		NewlyLearnedCount: result.NewlyLearnedCount,
+		Comment:           result.Comment,
+		NextStep:          result.NextStep,
+		Payload:           payload,
+		Model:             "",
+		CutoffAt:          cutoff,
+		Trigger:           string(opts.Trigger),
+		GeneratedAt:       g.now().UTC(),
+		Recommendations:   recs,
+	})
+	if errors.Is(err, store.ErrReportStale) {
+		return Outcome{Status: store.ReportStatusSuccess, ReportDate: dateStr}, nil
+	}
+	if err != nil {
+		_ = g.store.SaveReportFailure(ctx, store.FailureParams{
+			UserID: userID, ReportDate: dateStr, Status: store.ReportStatusInternalError,
+			LastError: truncateRunes(err.Error(), 500), CutoffAt: cutoff,
+			Trigger: string(opts.Trigger), Now: g.now().UTC(),
+		})
+		return Outcome{}, err
+	}
+	return Outcome{Status: store.ReportStatusSuccess, ReportDate: dateStr}, nil
+}
+
+// complete runs one non-streaming request, retrying a retryable status once.
+func (g *Generator) complete(ctx context.Context, system, user string) (string, error) {
+	call := func() (string, error) {
+		cctx, cancel := context.WithTimeout(ctx, g.requestTimeout)
+		defer cancel()
+		return g.ai.Complete(cctx, system, user)
+	}
+	raw, err := call()
+	var se *ai.StatusError
+	if errors.As(err, &se) && se.Retryable() {
+		select {
+		case <-time.After(g.retryDelay):
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+		raw, err = call()
+	}
+	return raw, err
+}
+
+// recordError classifies an AI/transport error and records the failure.
+func (g *Generator) recordError(ctx context.Context, userID int64, dateStr string, cutoff time.Time,
+	trigger Trigger, cause error) (Outcome, error) {
+	status := store.ReportStatusModelError
+	var netErr net.Error
+	if errors.Is(cause, context.DeadlineExceeded) || (errors.As(cause, &netErr) && netErr.Timeout()) {
+		status = store.ReportStatusTimeout
+	}
+	return g.recordFailure(ctx, userID, dateStr, cutoff, trigger, status, cause)
+}
+
+func (g *Generator) recordFailure(ctx context.Context, userID int64, dateStr string, cutoff time.Time,
+	trigger Trigger, status string, cause error) (Outcome, error) {
+	if ctx.Err() != nil {
+		return Outcome{Status: "canceled", ReportDate: dateStr}, ctx.Err()
+	}
+	if err := g.store.SaveReportFailure(ctx, store.FailureParams{
+		UserID: userID, ReportDate: dateStr, Status: status,
+		LastError: truncateRunes(cause.Error(), 500), CutoffAt: cutoff,
+		Trigger: string(trigger), Now: g.now().UTC(),
+	}); err != nil {
+		return Outcome{}, err
+	}
+	return Outcome{Status: status, ReportDate: dateStr}, nil
+}
+
+func truncateRunes(s string, max int) string {
+	if utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	out := []rune(s)
+	return string(out[:max])
+}
