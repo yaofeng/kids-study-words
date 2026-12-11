@@ -2,11 +2,69 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestListUserIDs(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	first, _, err := st.CreateFirstUser(ctx, "parent", "hash", "默认生词本")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := st.CreateUser(ctx, "kid", "hash", "孩子的生词本")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := st.ListUserIDs(ctx)
+	if err != nil || len(ids) != 2 || ids[0] != first.ID || ids[1] != second.ID {
+		t.Fatalf("ids=%v err=%v", ids, err)
+	}
+}
+
+func TestMigrateAddsIsSystem(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE word_groups (
+		id             INTEGER PRIMARY KEY,
+		notebook_id    INTEGER NOT NULL,
+		name           TEXT NOT NULL,
+		created_at     TEXT NOT NULL,
+		last_viewed_at TEXT,
+		UNIQUE (notebook_id, name COLLATE NOCASE)
+	)`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO word_groups (notebook_id, name, created_at)
+		VALUES (1, '旧组', '2026-12-11T00:00:00.000000000Z')`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := Open(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var isSystem int
+	if err := st.db.QueryRow(`SELECT is_system FROM word_groups WHERE name = '旧组'`).Scan(&isSystem); err != nil {
+		t.Fatal(err)
+	}
+	if isSystem != 0 {
+		t.Fatalf("old row is_system=%d, want 0", isSystem)
+	}
+}
 
 func newTestStore(t *testing.T) *Store {
 	t.Helper()

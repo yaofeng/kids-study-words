@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS word_groups (
   name           TEXT NOT NULL,
   created_at     TEXT NOT NULL,
   last_viewed_at TEXT,
+  is_system      INTEGER NOT NULL DEFAULT 0,
   UNIQUE (notebook_id, name COLLATE NOCASE)
 );
 
@@ -92,3 +93,43 @@ CREATE TABLE IF NOT EXISTS mcp_tokens (
   created_at   TEXT NOT NULL,
   last_used_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS reports (
+  id                  INTEGER PRIMARY KEY,
+  user_id             INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  report_date         TEXT NOT NULL,
+  status              TEXT NOT NULL,
+  score               INTEGER,
+  newly_learned_count INTEGER,
+  comment             TEXT NOT NULL DEFAULT '',
+  next_step           TEXT NOT NULL DEFAULT '',
+  payload_json        TEXT NOT NULL DEFAULT '',
+  model               TEXT NOT NULL DEFAULT '',
+  cutoff_at           TEXT,
+  revision            INTEGER NOT NULL DEFAULT 0,
+  trigger             TEXT NOT NULL DEFAULT '',
+  claimed_at          TEXT,
+  attempt_count       INTEGER NOT NULL DEFAULT 0,
+  last_attempt_status TEXT NOT NULL DEFAULT '',
+  last_error          TEXT NOT NULL DEFAULT '',
+  last_attempt_at     TEXT,
+  generated_at        TEXT,
+  updated_at          TEXT NOT NULL,
+  UNIQUE (user_id, report_date)
+);
+
+CREATE TABLE IF NOT EXISTS report_recommendations (
+  id            INTEGER PRIMARY KEY,
+  report_id     INTEGER NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+  notebook_id   INTEGER REFERENCES notebooks(id) ON DELETE SET NULL,
+  notebook_name TEXT NOT NULL,
+  word_id       INTEGER REFERENCES words(id) ON DELETE SET NULL,
+  word          TEXT NOT NULL,
+  reason        TEXT NOT NULL,
+  position      INTEGER NOT NULL,
+  UNIQUE (report_id, notebook_id, word_id)
+);
+
+CREATE INDEX IF NOT EXISTS reports_user_date ON reports(user_id, report_date DESC);
+CREATE INDEX IF NOT EXISTS report_recommendations_report ON report_recommendations(report_id);
+CREATE INDEX IF NOT EXISTS recall_logs_word_time ON recall_logs(word_id, reviewed_at);

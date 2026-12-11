@@ -18,16 +18,18 @@ type WordGroup struct {
 	CreatedAt    time.Time
 	LastViewedAt *time.Time
 	WordCount    int
+	IsSystem     bool
 }
 
 const wordGroupColumns = `g.id, g.notebook_id, g.name, g.created_at, g.last_viewed_at,
-	(SELECT COUNT(*) FROM word_group_members m WHERE m.group_id = g.id)`
+	(SELECT COUNT(*) FROM word_group_members m WHERE m.group_id = g.id), g.is_system`
 
 func scanWordGroup(row interface{ Scan(...any) error }) (WordGroup, error) {
 	var g WordGroup
 	var created string
 	var viewed sql.NullString
-	if err := row.Scan(&g.ID, &g.NotebookID, &g.Name, &created, &viewed, &g.WordCount); err != nil {
+	var isSystem int
+	if err := row.Scan(&g.ID, &g.NotebookID, &g.Name, &created, &viewed, &g.WordCount, &isSystem); err != nil {
 		return WordGroup{}, mapNoRows(err)
 	}
 	if err := scanTime(&g.CreatedAt, created); err != nil {
@@ -36,6 +38,7 @@ func scanWordGroup(row interface{ Scan(...any) error }) (WordGroup, error) {
 	if err := scanNullTime(&g.LastViewedAt, viewed); err != nil {
 		return WordGroup{}, err
 	}
+	g.IsSystem = isSystem == 1
 	return g, nil
 }
 
@@ -220,7 +223,7 @@ func (s *Store) SetGroupWords(ctx context.Context, userID, groupID int64, wordID
 func (s *Store) GroupMemberships(ctx context.Context, notebookID int64) (map[int64][]WordGroup, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT m.word_id, g.id, g.notebook_id, g.name, g.created_at,
-		       (SELECT COUNT(*) FROM word_group_members m2 WHERE m2.group_id = g.id)
+		       (SELECT COUNT(*) FROM word_group_members m2 WHERE m2.group_id = g.id), g.is_system
 		FROM word_group_members m
 		JOIN word_groups g ON g.id = m.group_id
 		WHERE g.notebook_id = ?
@@ -235,12 +238,14 @@ func (s *Store) GroupMemberships(ctx context.Context, notebookID int64) (map[int
 		var wordID int64
 		var g WordGroup
 		var created string
-		if err := rows.Scan(&wordID, &g.ID, &g.NotebookID, &g.Name, &created, &g.WordCount); err != nil {
+		var isSystem int
+		if err := rows.Scan(&wordID, &g.ID, &g.NotebookID, &g.Name, &created, &g.WordCount, &isSystem); err != nil {
 			return nil, fmt.Errorf("scan group membership: %w", err)
 		}
 		if err := scanTime(&g.CreatedAt, created); err != nil {
 			return nil, err
 		}
+		g.IsSystem = isSystem == 1
 		out[wordID] = append(out[wordID], g)
 	}
 	return out, rows.Err()
