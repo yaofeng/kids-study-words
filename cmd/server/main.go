@@ -19,6 +19,7 @@ import (
 	"github.com/yaofeng/kids-study-words/internal/auth"
 	"github.com/yaofeng/kids-study-words/internal/config"
 	"github.com/yaofeng/kids-study-words/internal/dict"
+	"github.com/yaofeng/kids-study-words/internal/report"
 	"github.com/yaofeng/kids-study-words/internal/store"
 	"github.com/yaofeng/kids-study-words/internal/web"
 	"golang.org/x/term"
@@ -141,6 +142,9 @@ func serve() error {
 		return err
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	dbPath := filepath.Join(cfg.DataDir, "study.db")
 	st, err := store.Open(context.Background(), dbPath)
 	if err != nil {
@@ -157,6 +161,14 @@ func serve() error {
 	var exampleAI web.ExampleAI
 	if client := ai.New(cfg.AIBaseURL, cfg.AIAPIKey, cfg.AIModel, 15*time.Second); client.Enabled() {
 		exampleAI = client
+	}
+
+	// The report client is only used when AI is fully configured; without it
+	// the nightly job and backfill are not started at all.
+	reportClient := ai.New(cfg.AIBaseURL, cfg.AIAPIKey, cfg.AIModel, 35*time.Second)
+	if reportClient.Enabled() {
+		gen := report.NewGenerator(st, reportClient, cfg.Location, time.Now)
+		go report.NewScheduler(st, gen, cfg.Location, true, time.Now).Run(ctx)
 	}
 
 	app, err := web.New(web.Options{
@@ -176,9 +188,6 @@ func serve() error {
 		Handler:           app.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	errCh := make(chan error, 1)
 	go func() {
