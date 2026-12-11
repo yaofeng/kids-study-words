@@ -64,9 +64,15 @@ func Open(ctx context.Context, path string) (*Store, error) {
 // ALTER TABLE reports "duplicate column name" on databases created with the
 // current schema, which is the only error it tolerates.
 func migrate(ctx context.Context, db *sql.DB) error {
-	_, err := db.ExecContext(ctx, `ALTER TABLE word_groups ADD COLUMN last_viewed_at TEXT`)
-	if err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column name") {
-		return fmt.Errorf("migrate word_groups: %w", err)
+	alters := []string{
+		`ALTER TABLE word_groups ADD COLUMN last_viewed_at TEXT`,
+		`ALTER TABLE word_groups ADD COLUMN is_system INTEGER NOT NULL DEFAULT 0`,
+	}
+	for _, stmt := range alters {
+		if _, err := db.ExecContext(ctx, stmt); err != nil &&
+			!strings.Contains(strings.ToLower(err.Error()), "duplicate column name") {
+			return fmt.Errorf("migrate word_groups: %w", err)
+		}
 	}
 	return nil
 }

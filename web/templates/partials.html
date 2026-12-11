@@ -25,6 +25,12 @@
   <circle cx="12" cy="15.3" r="1.9" fill="#FFD966" stroke="currentColor" stroke-width="1.2"/>
 </svg>{{end}}
 
+{{define "icon_report"}}<svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
+  <rect x="4" y="4.5" width="16" height="15" rx="2.6" fill="currentColor" fill-opacity=".08" stroke="currentColor" stroke-width="2"/>
+  <path d="M8 15.6v-3.2M12 15.6V9M16 15.6v-4.8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+  <path d="M6.6 7.2h10.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+</svg>{{end}}
+
 {{define "icon_settings"}}<svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
   <path d="M4 7.2h9.2M17.8 7.2H20M4 16.8h2.2M10.8 16.8H20" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
   <circle cx="15.5" cy="7.2" r="2.2" fill="currentColor" fill-opacity=".16" stroke="currentColor" stroke-width="2"/>
@@ -57,6 +63,9 @@
   </a>
   <a href="/records" class="nav-link{{if eq .Active "records"}} is-active{{end}}">
     <span class="nav-icon" aria-hidden="true">{{template "icon_calendar"}}</span><span class="nav-label">记录</span>
+  </a>
+  <a href="/reports" class="nav-link{{if eq .Active "reports"}} is-active{{end}}">
+    <span class="nav-icon" aria-hidden="true">{{template "icon_report"}}</span><span class="nav-label">报告</span>
   </a>
   <a href="/settings" class="nav-link{{if eq .Active "settings"}} is-active{{end}}">
     <span class="nav-icon" aria-hidden="true">{{template "icon_settings"}}</span><span class="nav-label">设置</span>

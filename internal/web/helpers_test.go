@@ -19,17 +19,27 @@ import (
 // newTestServer builds a Server backed by a throwaway SQLite database.
 func newTestServer(t *testing.T) (*Server, *store.Store) {
 	t.Helper()
+	return newTestServerWith(t, nil)
+}
+
+// newTestServerWith lets a test adjust Options before the Server is built.
+func newTestServerWith(t *testing.T, mutate func(*Options)) (*Server, *store.Store) {
+	t.Helper()
 	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	srv, err := New(Options{
+	opts := Options{
 		Store:    st,
 		Location: time.UTC,
 		Version:  "test",
 		Now:      time.Now,
-	})
+	}
+	if mutate != nil {
+		mutate(&opts)
+	}
+	srv, err := New(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +61,13 @@ type testClient struct {
 // newAuthedTestClient runs first-time setup and returns a logged-in client.
 func newAuthedTestClient(t *testing.T) *testClient {
 	t.Helper()
-	srv, st := newTestServer(t)
+	return newAuthedTestClientWithOptions(t, nil)
+}
+
+// newAuthedTestClientWithOptions is newAuthedTestClient with an Options hook.
+func newAuthedTestClientWithOptions(t *testing.T, mutate func(*Options)) *testClient {
+	t.Helper()
+	srv, st := newTestServerWith(t, mutate)
 
 	form := url.Values{"username": {"parent"}, "password": {"secret1"}, "confirm": {"secret1"}}
 	req := httptest.NewRequest(http.MethodPost, "/setup", strings.NewReader(form.Encode()))

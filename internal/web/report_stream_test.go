@@ -1,0 +1,377 @@
+package web
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/yaofeng/kids-study-words/internal/report"
+	"github.com/yaofeng/kids-study-words/internal/store"
+)
+
+// scriptedReportGen returns fixed outcomes and can emit events itself.
+type scriptedReportGen struct {
+	out    report.Outcome
+	err    error
+	events []report.StreamEvent
+}
+
+func (g *scriptedReportGen) GenerateUserDate(_ context.Context, _ int64, _ time.Time, opts report.Options) (report.Outcome, error) {
+	for _, ev := range g.events {
+		if opts.OnEvent != nil {
+			opts.OnEvent(ev)
+		}
+	}
+	if g.err != nil {
+		return report.Outcome{}, g.err
+	}
+	return g.out, nil
+}
+
+// streamAI implements report.AI by streaming a valid result built from the
+// user prompt, one rune at a time.
+type streamAI struct {
+	mu          sync.Mutex
+	calls       int
+	streamCalls int
+	raw         string
+}
+
+func (a *streamAI) result(user string) (string, error) {
+	if a.raw != "" {
+		return a.raw, nil
+	}
+	var in report.Input
+	if err := json.NewDecoder(strings.NewReader(user)).Decode(&in); err != nil {
+		return "", err
+	}
+	newly := in.DailyStats.DistinctWordCount
+	if newly > 2 {
+		newly = 2
+	}
+	out := report.Result{
+		SchemaVersion:     report.SchemaVersion,
+		ReportDate:        in.ReportDate,
+		Score:             77,
+		NewlyLearnedCount: newly,
+		Comment:           "今天你认识了几个新单词。",
+		NextStep:          "明天再练十个。",
+	}
+	byNotebook := make(map[int64][]report.CandidateWord)
+	var order []int64
+	for _, c := range in.CandidateWords {
+		if _, ok := byNotebook[c.NotebookID]; !ok {
+			order = append(order, c.NotebookID)
+		}
+		byNotebook[c.NotebookID] = append(byNotebook[c.NotebookID], c)
+	}
+	for _, nbID := range order {
+		list := byNotebook[nbID]
+		count := min(len(list), 25)
+		for i := 0; i < count; i++ {
+			out.Recommendations = append(out.Recommendations, report.ResultRecommendation{
+				NotebookID: nbID, WordID: list[i].WordID, Reason: "再练一次会更牢。",
+			})
+		}
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+func (a *streamAI) Complete(_ context.Context, _, user string) (string, error) {
+	a.mu.Lock()
+	a.calls++
+	a.mu.Unlock()
+	return a.result(user)
+}
+
+func (a *streamAI) CompleteStream(_ context.Context, _, user string, onDelta func(string) error) error {
+	a.mu.Lock()
+	a.streamCalls++
+	a.mu.Unlock()
+	raw, err := a.result(user)
+	if err != nil {
+		return err
+	}
+	for _, r := range raw {
+		if err := onDelta(string(r)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func newStreamingReportClient(t *testing.T, ai *streamAI) *testClient {
+	t.Helper()
+	return newAuthedTestClientWithOptions(t, func(o *Options) {
+		o.ReportGen = report.NewGenerator(o.Store, ai, time.UTC, time.Now)
+	})
+}
+
+func seedTodayAnswers(t *testing.T, tc *testClient, n int) {
+	t.Helper()
+	ctx := context.Background()
+	at := time.Now().UTC().Add(-time.Minute)
+	for i := 0; i < n; i++ {
+		w := tc.seedWord(tc.notebook.ID, "word"+strings.Repeat("a", i+1), "释义")
+		if _, _, err := tc.store.AnswerWord(ctx, tc.notebook.ID, w.ID, true, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func todayUTC() string { return time.Now().In(time.UTC).Format("2006-01-02") }
+
+func parseNDJSON(t *testing.T, body []byte) []report.StreamEvent {
+	t.Helper()
+	var out []report.StreamEvent
+	sc := bufio.NewScanner(bytes.NewReader(body))
+	sc.Buffer(make([]byte, 64*1024), 1<<20)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var ev report.StreamEvent
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			t.Fatalf("bad NDJSON line %q: %v", line, err)
+		}
+		out = append(out, ev)
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func streamRequest(t *testing.T, tc *testClient, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, path, nil)
+	req.Header.Set("Accept", "application/x-ndjson")
+	req.Header.Set("X-CSRF-Token", tc.csrf)
+	return tc.do(req)
+}
+
+func TestReportStreamZeroValuesKeepValue(t *testing.T) {
+	gen := &scriptedReportGen{
+		events: []report.StreamEvent{
+			{Type: "score", Value: 0},
+			{Type: "newly_learned_count", Value: 0},
+		},
+		out: report.Outcome{Status: store.ReportStatusSuccess},
+	}
+	tc := newAuthedTestClientWithOptions(t, func(o *Options) { o.ReportGen = gen })
+	resp := streamRequest(t, tc, "/reports/today/generate")
+	sc := bufio.NewScanner(bytes.NewReader(resp.Body.Bytes()))
+	found := map[string]bool{}
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var top map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(line), &top); err != nil {
+			t.Fatalf("bad event line %q: %v", line, err)
+		}
+		var typ string
+		_ = json.Unmarshal(top["type"], &typ)
+		if typ != "score" && typ != "newly_learned_count" {
+			continue
+		}
+		raw, ok := top["value"]
+		if !ok {
+			t.Fatalf("%s event dropped its zero value: %s", typ, line)
+		}
+		if string(raw) != "0" {
+			t.Fatalf("%s value=%s, want 0", typ, raw)
+		}
+		found[typ] = true
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !found["score"] || !found["newly_learned_count"] {
+		t.Fatalf("missing zero-valued events: %v", found)
+	}
+}
+
+func TestReportStreamEmitsNDJSON(t *testing.T) {
+	ai := &streamAI{}
+	tc := newStreamingReportClient(t, ai)
+	seedTodayAnswers(t, tc, 12)
+	resp := streamRequest(t, tc, "/reports/today/generate")
+	if resp.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", resp.Code, resp.Body.String())
+	}
+	events := parseNDJSON(t, resp.Body.Bytes())
+	var comment, reason strings.Builder
+	sawScore := false
+	for _, ev := range events {
+		switch ev.Type {
+		case "score":
+			sawScore = true
+		case "comment_delta":
+			comment.WriteString(ev.Text)
+		case "reason_delta":
+			reason.WriteString(ev.Text)
+		}
+	}
+	if !sawScore || comment.String() != "今天你认识了几个新单词。" || reason.String() == "" {
+		t.Fatalf("events=%+v", events)
+	}
+	last := events[len(events)-1]
+	if last.Type != "done" || last.Redirect != "/reports/"+todayUTC() {
+		t.Fatalf("last event=%+v", last)
+	}
+	r, err := tc.store.ReportByUserDate(context.Background(), tc.user.ID, todayUTC())
+	if err != nil || r.Status != store.ReportStatusSuccess {
+		t.Fatalf("report should be committed before done: %+v err=%v", r, err)
+	}
+}
+
+func TestReportStreamNoRawJSON(t *testing.T) {
+	ai := &streamAI{}
+	tc := newStreamingReportClient(t, ai)
+	seedTodayAnswers(t, tc, 12)
+	resp := streamRequest(t, tc, "/reports/today/generate")
+	body := resp.Body.String()
+	for _, skeleton := range []string{"schema_version", "recommendations", `"comment"`, `"next_step"`} {
+		if strings.Contains(body, skeleton) {
+			t.Fatalf("raw JSON skeleton %q leaked: %s", skeleton, body)
+		}
+	}
+	if !strings.Contains(body, "comment_delta") || !strings.Contains(body, "reason_delta") {
+		t.Fatalf("parsed field events missing: %s", body)
+	}
+}
+
+func TestReportStreamInsufficient(t *testing.T) {
+	gen := &scriptedReportGen{out: report.Outcome{
+		Status: "insufficient", DistinctWords: 9, RequiredWords: 10,
+	}}
+	tc := newAuthedTestClientWithOptions(t, func(o *Options) { o.ReportGen = gen })
+	resp := streamRequest(t, tc, "/reports/today/generate")
+	events := parseNDJSON(t, resp.Body.Bytes())
+	last := events[len(events)-1]
+	if last.Type != "insufficient" || last.DistinctWords != 9 || last.RequiredWords != 10 {
+		t.Fatalf("last event=%+v", last)
+	}
+}
+
+func TestReportStreamError(t *testing.T) {
+	gen := &scriptedReportGen{err: errors.New("boom")}
+	tc := newAuthedTestClientWithOptions(t, func(o *Options) { o.ReportGen = gen })
+	resp := streamRequest(t, tc, "/reports/today/generate")
+	events := parseNDJSON(t, resp.Body.Bytes())
+	last := events[len(events)-1]
+	if last.Type != "error" || last.Message == "" {
+		t.Fatalf("last event=%+v", last)
+	}
+	if _, err := tc.store.ReportByUserDate(context.Background(), tc.user.ID, todayUTC()); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("no success row expected: %v", err)
+	}
+}
+
+func TestReportGenerateFormFallback(t *testing.T) {
+	gen := &scriptedReportGen{out: report.Outcome{Status: store.ReportStatusSuccess}}
+	tc := newAuthedTestClientWithOptions(t, func(o *Options) { o.ReportGen = gen })
+	resp := tc.postForm("/reports/today/generate", url.Values{})
+	if resp.Code != http.StatusSeeOther || resp.Header().Get("Location") != "/reports/"+todayUTC() {
+		t.Fatalf("success code=%d location=%q", resp.Code, resp.Header().Get("Location"))
+	}
+	gen.out = report.Outcome{Status: "insufficient", DistinctWords: 9, RequiredWords: 10}
+	resp = tc.postForm("/reports/today/generate", url.Values{})
+	body := resp.Body.String()
+	if resp.Code != http.StatusOK ||
+		!strings.Contains(body, "今天练了 9 个词，再练 1 个就能生成报告。") {
+		t.Fatalf("insufficient code=%d body=%s", resp.Code, body)
+	}
+	if !strings.Contains(body, "去回忆") || !strings.Contains(body, `href="/recall"`) {
+		t.Fatalf("insufficient must offer a recall link: %s", body)
+	}
+	if strings.Contains(body, "重新生成") {
+		t.Fatalf("insufficient must not offer regenerate: %s", body)
+	}
+}
+
+func TestReportGenerateRequiresCSRF(t *testing.T) {
+	tc := newAuthedTestClientWithReportGen(t)
+	resp := tc.postFormNoCSRF("/reports/today/generate", url.Values{})
+	if resp.Code != http.StatusForbidden {
+		t.Fatalf("code=%d", resp.Code)
+	}
+}
+
+func TestReportPageRetryButtonOnFailure(t *testing.T) {
+	tc := newAuthedTestClientWithReportGen(t)
+	if err := tc.store.SaveReportFailure(context.Background(), store.FailureParams{
+		UserID: tc.user.ID, ReportDate: "2020-01-02", Status: store.ReportStatusModelError,
+		LastError: "boom", CutoffAt: time.Date(2020, 1, 2, 23, 0, 0, 0, time.UTC),
+		Trigger: store.ReportTriggerScheduled, Now: time.Date(2020, 1, 2, 23, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	body := tc.get("/reports/2020-01-02").Body.String()
+	if !strings.Contains(body, "重新生成") {
+		t.Fatalf("retry button missing: %s", body)
+	}
+}
+
+func TestReportPageAutostartOnlyWithGenerateParam(t *testing.T) {
+	tc := newAuthedTestClientWithReportGen(t)
+	body := tc.get("/reports/today").Body.String()
+	if !strings.Contains(body, `data-autostart="0"`) {
+		t.Fatalf("expected autostart 0: %s", body)
+	}
+	if strings.Contains(body, `data-autostart="1"`) {
+		t.Fatalf("unexpected autostart: %s", body)
+	}
+}
+
+func TestReportsPageAIDisabledGenerateRejected(t *testing.T) {
+	tc := newAuthedTestClient(t) // ReportGen == nil
+	resp := tc.postForm("/reports/today/generate", url.Values{})
+	if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), "学习报告需要配置 AI 后才能启用。") {
+		t.Fatalf("code=%d body=%s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestRecallSummaryHasEndTodayButton(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
+	body := tc.get("/recall/" + strconv.FormatInt(tc.notebook.ID, 10) + "/summary?known=1&unknown=2").Body.String()
+	for _, want := range []string{"结束今天的复习", "/reports/today?generate=1"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %q: %s", want, body)
+		}
+	}
+}
+
+func TestReportPageRendersLivePlaceholder(t *testing.T) {
+	tc := newAuthedTestClientWithReportGen(t)
+	body := tc.get("/reports/today?generate=1").Body.String()
+	for _, want := range []string{
+		"系统正在分析今天的学习情况，请稍后……",
+		`id="report-live"`,
+		`data-autostart="1"`,
+		`id="report-live-go-recall"`,
+		`href="/recall"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %q: %s", want, body)
+		}
+	}
+}

@@ -271,3 +271,57 @@ func TestSaveGroupWordsRejectsForeignWord(t *testing.T) {
 		t.Fatalf("code=%d body=%s", resp.Code, resp.Body.String())
 	}
 }
+
+func TestSystemGroupProtectedInWeb(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	w := tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
+	g, err := tc.store.CreateWordGroup(context.Background(), tc.notebook.ID, "普通分组")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tc.store.SetGroupWords(context.Background(), tc.user.ID, g.ID, []int64{w.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tc.store.SetWordGroupSystem(context.Background(), tc.user.ID, g.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("/notebooks/%d/groups/%d", tc.notebook.ID, g.ID)
+
+	body := tc.get(path).Body.String()
+	if !strings.Contains(body, "系统推荐") {
+		t.Fatalf("system badge missing: %s", body)
+	}
+	if strings.Contains(body, ">改名<") || strings.Contains(body, ">编辑<") {
+		t.Fatalf("system group should hide rename/edit actions: %s", body)
+	}
+	if resp := tc.get(path + "/edit"); resp.Code != http.StatusSeeOther {
+		t.Fatalf("edit page for system group should redirect, code=%d", resp.Code)
+	}
+
+	resp := tc.postForm(path+"/rename", FormValues("name", "新名字"))
+	if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), "系统推荐分组由学习报告自动维护，不能改名。") {
+		t.Fatalf("rename code=%d body=%s", resp.Code, resp.Body.String())
+	}
+	resp = tc.postForm(path+"/delete", url.Values{})
+	if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), "系统推荐分组由学习报告自动维护，不能删除。") {
+		t.Fatalf("delete code=%d body=%s", resp.Code, resp.Body.String())
+	}
+	resp = tc.postForm(path+"/words", url.Values{"word_id": {fmt.Sprint(w.ID)}})
+	if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), "系统推荐分组由学习报告自动维护，不能手动修改成员。") {
+		t.Fatalf("words code=%d body=%s", resp.Code, resp.Body.String())
+	}
+
+	got, _ := tc.store.WordGroupByID(context.Background(), tc.user.ID, g.ID)
+	if got.Name != "普通分组" || !got.IsSystem {
+		t.Fatalf("system group changed: %+v", got)
+	}
+	ids, _ := tc.store.GroupWordIDs(context.Background(), tc.user.ID, g.ID)
+	if len(ids) != 1 || ids[0] != w.ID {
+		t.Fatalf("members changed: %v", ids)
+	}
+
+	resp = tc.postForm(fmt.Sprintf("/notebooks/%d/groups", tc.notebook.ID), FormValues("name", store.RecommendedGroupName))
+	if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), "「推荐单词」是系统分组名称，不能手动创建。") {
+		t.Fatalf("create code=%d body=%s", resp.Code, resp.Body.String())
+	}
+}

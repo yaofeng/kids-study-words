@@ -9,6 +9,7 @@
     <li><span class="stat-number">{{.Total}}</span><span class="stat-label">共 {{.Total}} 次</span></li>
   </ul>
   <div class="detail-actions center-actions">
+    <a class="btn btn-primary" href="/reports/today?generate=1">结束今天的复习</a>
     <a class="btn btn-primary" href="{{.RestartURL}}">再来一轮</a>
     <a class="btn" href="{{.ChangeScopeURL}}">换个范围</a>
     <a class="btn" href="/notebooks/{{.Notebook.ID}}">返回生词本</a>

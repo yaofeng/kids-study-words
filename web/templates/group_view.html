@@ -4,15 +4,17 @@
   <div class="detail-head">
     <div>
       <h1 class="page-title">{{.Group.Name}}</h1>
-      <p class="page-subtitle">{{.Group.WordCount}} 个单词</p>
+      <p class="page-subtitle">{{.Group.WordCount}} 个单词{{if .Group.IsSystem}} · <span class="badge badge-default">系统推荐</span>{{end}}</p>
     </div>
+    {{if not .Group.IsSystem}}
     <div class="detail-actions">
       <button class="btn" type="button" data-open-dialog="rename-group">改名</button>
       <a class="btn btn-primary" href="/notebooks/{{.Notebook.ID}}/groups/{{.Group.ID}}/edit">编辑</a>
     </div>
+    {{end}}
   </div>
 </header>
-<dialog class="modal" id="rename-group" aria-labelledby="rename-group-title">
+{{if not .Group.IsSystem}}<dialog class="modal" id="rename-group" aria-labelledby="rename-group-title">
   <form method="post" action="/notebooks/{{.Notebook.ID}}/groups/{{.Group.ID}}/rename" class="modal-body">
     {{template "csrf" .}}
     <h2 class="modal-title" id="rename-group-title">分组改名</h2>
@@ -23,13 +25,13 @@
       <button class="btn btn-primary" type="submit">保存名称</button>
     </div>
   </form>
-</dialog>
+</dialog>{{end}}
 {{if .Error}}<p class="alert alert-error" role="alert">{{.Error}}</p>{{end}}
 {{if .Words}}
 <ul class="word-list">
   {{range .Words}}{{template "word_card" .}}{{end}}
 </ul>
 {{else}}
-<p class="card empty-state">这个分组还没有单词，点右上角「编辑」把单词加进来吧。</p>
+<p class="card empty-state">{{if .Group.IsSystem}}这个分组还没有单词，下次生成学习报告时会自动加入推荐词。{{else}}这个分组还没有单词，点右上角「编辑」把单词加进来吧。{{end}}</p>
 {{end}}
 {{end}}

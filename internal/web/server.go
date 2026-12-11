@@ -33,6 +33,7 @@ type Options struct {
 	Store        *store.Store
 	Dict         Dictionary
 	AI           ExampleAI
+	ReportGen    ReportGenerator
 	Location     *time.Location
 	Version      string
 	CookieSecure bool
@@ -44,6 +45,7 @@ type Server struct {
 	store        *store.Store
 	dict         Dictionary
 	ai           ExampleAI
+	reportGen    ReportGenerator
 	loc          *time.Location
 	version      string
 	cookieSecure bool
@@ -84,6 +86,7 @@ func New(opts Options) (*Server, error) {
 		store:        opts.Store,
 		dict:         opts.Dict,
 		ai:           opts.AI,
+		reportGen:    opts.ReportGen,
 		loc:          opts.Location,
 		version:      opts.Version,
 		cookieSecure: opts.CookieSecure,
@@ -190,6 +193,10 @@ func (s *Server) routes(staticFS fs.FS) http.Handler {
 	mux.HandleFunc("GET /recall/{id}/restart", s.handleRecallRestart)
 
 	mux.HandleFunc("GET /records", s.handleRecords)
+
+	mux.HandleFunc("GET /reports", s.handleReportsList)
+	mux.HandleFunc("GET /reports/{date}", s.handleReportDetail)
+	mux.HandleFunc("POST /reports/{date}/generate", s.handleReportGenerate)
 
 	mux.HandleFunc("GET /settings", s.handleSettingsPage)
 	mux.HandleFunc("POST /settings/password", s.handleChangePassword)

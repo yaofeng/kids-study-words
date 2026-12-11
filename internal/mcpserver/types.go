@@ -33,6 +33,7 @@ type GroupInfo struct {
 	NotebookID int64     `json:"notebook_id"`
 	Name       string    `json:"name"`
 	WordCount  int       `json:"word_count"`
+	IsSystem   bool      `json:"is_system"`
 	CreatedAt  time.Time `json:"created_at"`
 }
 
@@ -42,6 +43,7 @@ func groupInfo(g store.WordGroup) GroupInfo {
 		NotebookID: g.NotebookID,
 		Name:       g.Name,
 		WordCount:  g.WordCount,
+		IsSystem:   g.IsSystem,
 		CreatedAt:  g.CreatedAt,
 	}
 }

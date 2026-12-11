@@ -19,6 +19,7 @@ import (
 	"github.com/yaofeng/kids-study-words/internal/auth"
 	"github.com/yaofeng/kids-study-words/internal/config"
 	"github.com/yaofeng/kids-study-words/internal/dict"
+	"github.com/yaofeng/kids-study-words/internal/report"
 	"github.com/yaofeng/kids-study-words/internal/store"
 	"github.com/yaofeng/kids-study-words/internal/web"
 	"golang.org/x/term"
@@ -135,11 +136,39 @@ func readPassword(prompt string) (string, error) {
 	return strings.TrimRight(line, "\r\n"), nil
 }
 
+// newReportGenerator builds the generator shared by the nightly scheduler and
+// the manual trigger. It returns nil unless AI is fully configured.
+func newReportGenerator(cfg config.Config, st *store.Store, now func() time.Time) *report.Generator {
+	client := ai.New(cfg.AIBaseURL, cfg.AIAPIKey, cfg.AIModel, 35*time.Second)
+	if !client.Enabled() {
+		return nil
+	}
+	return report.NewGenerator(st, client, cfg.Location, now)
+}
+
+// buildWebOptions keeps the serve-time options in one testable place so the
+// report generator cannot be dropped from the web wiring.
+func buildWebOptions(cfg config.Config, st *store.Store, d web.Dictionary, version string,
+	exampleAI web.ExampleAI, reportGen web.ReportGenerator) web.Options {
+	return web.Options{
+		Store:        st,
+		Dict:         d,
+		AI:           exampleAI,
+		ReportGen:    reportGen,
+		Location:     cfg.Location,
+		Version:      version,
+		CookieSecure: cfg.CookieSecure,
+	}
+}
+
 func serve() error {
 	cfg, err := config.Load(os.Getenv)
 	if err != nil {
 		return err
 	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	dbPath := filepath.Join(cfg.DataDir, "study.db")
 	st, err := store.Open(context.Background(), dbPath)
@@ -159,14 +188,16 @@ func serve() error {
 		exampleAI = client
 	}
 
-	app, err := web.New(web.Options{
-		Store:        st,
-		Dict:         d,
-		AI:           exampleAI,
-		Location:     cfg.Location,
-		Version:      version,
-		CookieSecure: cfg.CookieSecure,
-	})
+	// One generator serves both the nightly scheduler and the manual trigger.
+	// Without a fully configured AI client neither is started.
+	reportGen := newReportGenerator(cfg, st, time.Now)
+	var reportGenIface web.ReportGenerator
+	if reportGen != nil {
+		reportGenIface = reportGen
+		go report.NewScheduler(st, reportGen, cfg.Location, true, time.Now).Run(ctx)
+	}
+
+	app, err := web.New(buildWebOptions(cfg, st, d, version, exampleAI, reportGenIface))
 	if err != nil {
 		return err
 	}
@@ -176,9 +207,6 @@ func serve() error {
 		Handler:           app.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	errCh := make(chan error, 1)
 	go func() {

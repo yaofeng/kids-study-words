@@ -4,6 +4,8 @@
   <p class="page-subtitle">按天看看认识了多少、卡住了哪些。</p>
 </header>
 
+{{if .Date}}<p class="card filter-row muted-text">只看 {{.Date}} 的记录 · <a class="link" href="/records">查看全部</a></p>{{end}}
+
 <form class="card filter-row" method="get" action="/records">
   <label class="field">
     <span class="field-label">生词本</span>
@@ -19,5 +21,5 @@
 </form>
 
 <div id="records-list">{{template "records_days" .}}</div>
-{{template "records_more" .}}
+{{if not .Date}}{{template "records_more" .}}{{end}}
 {{end}}

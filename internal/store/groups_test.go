@@ -8,6 +8,69 @@ import (
 	"testing"
 )
 
+func TestSystemGroupIsReadOnly(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	_, nb, err := st.CreateFirstUser(ctx, "parent", "hash", "默认生词本")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateWordGroup(ctx, nb.ID, RecommendedGroupName); !errors.Is(err, ErrReservedGroupName) {
+		t.Fatalf("reserved name: %v", err)
+	}
+	g, err := st.CreateWordGroup(ctx, nb.ID, "普通分组")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.ExecContext(ctx, `UPDATE word_groups SET is_system = 1 WHERE id = ?`, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	u, _ := st.UserByUsername(ctx, "parent")
+	if _, err := st.RenameWordGroup(ctx, u.ID, g.ID, "新名字"); !errors.Is(err, ErrSystemGroup) {
+		t.Fatalf("rename: %v", err)
+	}
+	if err := st.DeleteWordGroup(ctx, u.ID, g.ID); !errors.Is(err, ErrSystemGroup) {
+		t.Fatalf("delete: %v", err)
+	}
+	if err := st.SetGroupWords(ctx, u.ID, g.ID, nil); !errors.Is(err, ErrSystemGroup) {
+		t.Fatalf("set words: %v", err)
+	}
+}
+
+func TestWordGroupIsSystemDefault(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	u, nb, err := st.CreateFirstUser(ctx, "parent", "hash", "默认生词本")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := st.AddWord(ctx, nb.ID, Word{Word: "apple", Translation: "苹果"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := st.CreateWordGroup(ctx, nb.ID, "普通分组")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.IsSystem {
+		t.Fatalf("new group must not be a system group: %+v", g)
+	}
+	if err := st.SetGroupWords(ctx, u.ID, g.ID, []int64{w.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.ExecContext(ctx, `UPDATE word_groups SET is_system = 1 WHERE id = ?`, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	groups, err := st.ListWordGroups(ctx, nb.ID)
+	if err != nil || len(groups) != 1 || !groups[0].IsSystem {
+		t.Fatalf("groups=%+v err=%v", groups, err)
+	}
+	memberships, err := st.GroupMemberships(ctx, nb.ID)
+	if err != nil || len(memberships[w.ID]) != 1 || !memberships[w.ID][0].IsSystem {
+		t.Fatalf("memberships=%+v err=%v", memberships, err)
+	}
+}
+
 func TestListWordGroupsOrdersByLastViewed(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()

@@ -1,0 +1,126 @@
+{{define "content"}}
+<header class="page-head">
+  <a class="back-link" href="/reports">← 学习报告</a>
+  <div class="detail-head">
+    <div>
+      <h1 class="page-title">{{.Date}} · {{.Weekday}}</h1>
+      {{if .Updated}}<p class="page-subtitle"><span class="badge badge-default">报告已更新</span></p>{{end}}
+    </div>
+    <div class="detail-actions">
+      <a class="btn" href="/records?date={{.Date}}">查看当天的回忆记录</a>
+    </div>
+  </div>
+</header>
+{{if not .AIEnabled}}<p class="alert alert-error" role="alert">学习报告需要配置 AI 后才能启用。</p>{{end}}
+{{if .Notice}}<p class="alert alert-error" role="alert">{{.Notice}}</p>{{end}}
+{{if .UpdateFailed}}<p class="alert alert-error" role="alert">本次更新失败，已保留上一次报告。</p>{{end}}
+{{if .Live}}
+<section id="report-live" class="card report-live"
+         data-stream-url="/reports/{{.Date}}/generate"
+         data-done-url="/reports/{{.Date}}"
+         data-autostart="{{if .Autostart}}1{{else}}0{{end}}">
+  <p id="report-live-status">系统正在分析今天的学习情况，请稍后……</p>
+  <div id="report-live-fields" hidden>
+    <p class="report-live-score">得分 <strong id="report-live-score"></strong></p>
+    <p>新学会 <strong id="report-live-learned"></strong> 个单词</p>
+    <p id="report-live-comment"></p>
+    <p id="report-live-next-step"></p>
+    <ul id="report-live-recommendations"></ul>
+  </div>
+  <div id="report-live-actions" hidden>
+    <button class="btn btn-primary" type="button" data-report-retry hidden>重新生成</button>
+    <a class="btn btn-primary" id="report-live-go-recall" href="/recall" hidden>去回忆</a>
+  </div>
+  <noscript>
+    <form method="post" action="/reports/{{.Date}}/generate" class="report-generate">
+      {{template "csrf" .}}
+      <button class="btn btn-primary" type="submit">生成今天的报告</button>
+    </form>
+  </noscript>
+</section>
+{{end}}
+{{if .ShowGenerate}}
+<form method="post" action="/reports/{{.Date}}/generate" class="report-generate" data-report-generate>
+  {{template "csrf" .}}
+  <button class="btn btn-primary" type="submit">{{.GenerateLabel}}</button>
+</form>
+{{end}}
+{{if .GoRecall}}
+<p class="report-generate"><a class="btn btn-primary" href="/recall">去回忆</a></p>
+{{end}}
+{{if .HasReport}}
+{{if eq .ReportStatus "success"}}
+<section class="card report-hero">
+  <p class="report-score-line"><span class="report-score">{{.Score}}</span> 分</p>
+  <p class="report-learned">今天新学会 <strong>{{.NewlyLearned}}</strong> 个单词</p>
+  {{if .HasPayload}}<p class="report-accuracy">正确率 {{.Percent}}%</p>{{end}}
+</section>
+<section class="report-section">
+  <h2 class="report-heading">今日回顾</h2>
+  <p class="report-comment">{{.Comment}}</p>
+  {{if .HasPayload}}
+  <div class="report-chart">
+    <h3 class="report-chart-title">今天的新收获</h3>
+    <div class="report-stats">
+      <div class="report-stat"><span class="report-stat-value">{{.NewlyLearned}}</span><span class="report-stat-label">新学会单词</span></div>
+      <div class="report-stat"><span class="report-stat-value">{{.LowProficiencyImproved}}</span><span class="report-stat-label">低熟练度提升</span></div>
+    </div>
+  </div>
+  <div class="report-chart">
+    <h3 class="report-chart-title">各生词本的表现</h3>
+    {{if .NotebookBars}}
+    <ul class="report-bars">
+      {{range .NotebookBars}}
+      <li class="report-bar-row">
+        <span class="report-bar-label">{{.Label}}</span>
+        <span class="report-bar-track"><span class="report-bar-fill" style="width: {{.Percent}}%"></span></span>
+        <span class="report-bar-value">{{.Value}} 题</span>
+      </li>
+      {{end}}
+    </ul>
+    {{else}}<p class="muted-text">暂无数据</p>{{end}}
+  </div>
+  <div class="report-chart">
+    <h3 class="report-chart-title">最近 7 天</h3>
+    {{if .TrendBars}}
+    <ul class="report-trend">
+      {{range .TrendBars}}
+      <li class="report-trend-day">
+        <span class="report-trend-bar" style="height: {{.Percent}}%"></span>
+        <span class="report-trend-label">{{.Label}}</span>
+        <span class="report-trend-value">{{.DistinctWordCount}} 词 / {{.AnswerCount}} 题</span>
+      </li>
+      {{end}}
+    </ul>
+    {{else}}<p class="muted-text">暂无数据</p>{{end}}
+  </div>
+  {{else}}
+  <p class="muted-text">暂无数据</p>
+  {{end}}
+</section>
+<section class="report-section">
+  <h2 class="report-heading">需要继续练习</h2>
+  <p class="report-next">{{.NextStep}}</p>
+</section>
+<section class="report-section">
+  <h2 class="report-heading">推荐单词</h2>
+  {{if .RecGroups}}
+  {{range .RecGroups}}
+  <div class="report-rec-group">
+    <h3 class="report-rec-title">{{if .Link}}<a class="link" href="{{.Link}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</h3>
+    <ul class="report-rec-list">
+      {{range .Words}}
+      <li class="report-rec"><span class="word-en">{{.Word}}</span><span class="report-rec-reason">{{.Reason}}</span></li>
+      {{end}}
+    </ul>
+  </div>
+  {{end}}
+  {{else}}<p class="muted-text">暂无推荐单词。</p>{{end}}
+</section>
+{{else}}
+<p class="card empty-state">{{.StatusMessage}}</p>
+{{end}}
+{{else}}
+<p class="card empty-state">这一天还没有生成报告。</p>
+{{end}}
+{{end}}

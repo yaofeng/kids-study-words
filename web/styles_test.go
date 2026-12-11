@@ -71,18 +71,37 @@ func TestIconsAreInlineSVG(t *testing.T) {
 	}
 
 	for _, name := range []string{
-		"icon_search", "icon_book", "icon_cards", "icon_calendar", "icon_settings", "icon_timer",
+		"icon_search", "icon_book", "icon_cards", "icon_calendar", "icon_report", "icon_settings", "icon_timer",
 	} {
 		if !strings.Contains(string(partials), `{{define "`+name+`"}}`) {
 			t.Errorf("partials.html is missing the %s SVG template", name)
 		}
 	}
 
-	if got := strings.Count(string(partials), `class="nav-icon"`); got != 5 {
-		t.Errorf("nav should use 5 inline SVG icons, got %d", got)
+	if got := strings.Count(string(partials), `class="nav-icon"`); got != 6 {
+		t.Errorf("nav should use 6 inline SVG icons, got %d", got)
+	}
+	if !strings.Contains(string(partials), `href="/reports"`) {
+		t.Error("nav should link to /reports")
 	}
 	if !strings.Contains(string(notebooks), `{{template "icon_settings"}}`) {
 		t.Error("the notebook settings button should use the inline SVG icon")
+	}
+}
+
+func TestNavReportSlot(t *testing.T) {
+	data, err := os.ReadFile("static/input.css")
+	if err != nil {
+		t.Fatalf("read input.css: %v", err)
+	}
+	css := string(data)
+	for _, want := range []string{
+		`[data-active="reports"]`,
+		"/ 6",
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("input.css is missing %q", want)
+		}
 	}
 }
 
