@@ -95,12 +95,13 @@ func (s *Scheduler) NextRun(now time.Time) time.Time {
 }
 
 // reportDates lists report days newest first: today once 23:00 has passed,
-// plus the previous seven days regardless.
+// plus the previous seven days regardless. The cutoff is built from the local
+// calendar date, not midnight + 23h, so DST transition days stay correct.
 func reportDates(now time.Time, loc *time.Location) []time.Time {
 	local := now.In(loc)
 	y, m, d := local.Date()
 	today := time.Date(y, m, d, 0, 0, 0, 0, loc)
-	cutoff := today.Add(23 * time.Hour)
+	cutoff := time.Date(y, m, d, 23, 0, 0, 0, loc)
 
 	var out []time.Time
 	for i := 0; i <= 7; i++ {

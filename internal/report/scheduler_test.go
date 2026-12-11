@@ -60,6 +60,20 @@ func TestReportDatesWindow(t *testing.T) {
 	}
 }
 
+func TestReportDatesSpringForward(t *testing.T) {
+	// US DST starts on 2026-03-08. Computing 23:00 as "midnight + 23h" lands
+	// on the next day, which used to drop today's report.
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skipf("tzdata unavailable: %v", err)
+	}
+	now := time.Date(2026, 3, 8, 23, 0, 0, 0, loc)
+	got := reportDates(now, loc)
+	if len(got) != 8 || got[0].Format("2006-01-02") != "2026-03-08" {
+		t.Fatalf("spring-forward day should still include today: %v", got)
+	}
+}
+
 func TestNextRunRespectsLocation(t *testing.T) {
 	cst := time.FixedZone("CST", 8*3600)
 	ny := time.FixedZone("EST", -5*3600)
