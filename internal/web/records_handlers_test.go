@@ -84,3 +84,25 @@ func TestRecordsIgnoresForeignNotebookFilter(t *testing.T) {
 		t.Fatalf("invalid filter should fall back to all: %s", body)
 	}
 }
+
+func TestRecordsDateFilter(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	apple := tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
+	grape := tc.seedWord(tc.notebook.ID, "grape", "n. 葡萄")
+	ctx := context.Background()
+	if _, _, err := tc.store.AnswerWord(ctx, tc.notebook.ID, apple.ID, true,
+		time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := tc.store.AnswerWord(ctx, tc.notebook.ID, grape.ID, true,
+		time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	body := tc.get("/records?date=2026-12-11").Body.String()
+	if !strings.Contains(body, "apple") || strings.Contains(body, "grape") {
+		t.Fatalf("date filter failed: %s", body)
+	}
+	if !strings.Contains(body, "查看全部") {
+		t.Fatalf("missing clear-filter link: %s", body)
+	}
+}
