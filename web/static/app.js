@@ -281,11 +281,15 @@ function startReportStream(url, force) {
   const comment = document.getElementById('report-live-comment');
   const nextStep = document.getElementById('report-live-next-step');
   const recs = document.getElementById('report-live-recommendations');
+  const retryButton = live.querySelector('[data-report-retry]');
+  const goRecall = document.getElementById('report-live-go-recall');
   const items = [];
 
   if (status) status.textContent = '系统正在分析今天的学习情况，请稍后……';
   if (fields) fields.hidden = true;
   if (actions) actions.hidden = true;
+  if (retryButton) retryButton.hidden = true;
+  if (goRecall) goRecall.hidden = true;
   if (comment) comment.textContent = '';
   if (nextStep) nextStep.textContent = '';
   if (score) score.textContent = '';
@@ -342,6 +346,9 @@ function startReportStream(url, force) {
         if (recs) recs.textContent = '';
         items.length = 0;
         if (fields) fields.hidden = true;
+        if (actions) actions.hidden = true;
+        if (retryButton) retryButton.hidden = true;
+        if (goRecall) goRecall.hidden = true;
         if (status) status.textContent = '正在重新分析今天的学习情况…';
         break;
       case 'done':
@@ -350,15 +357,19 @@ function startReportStream(url, force) {
         break;
       case 'insufficient':
         stopped = true;
-        if (status) status.textContent = '今天练了 ' + ev.distinct_words + ' 个词，再练 ' + Math.max(0, ev.required_words - ev.distinct_words) + ' 个就能生成报告。';
+        if (status) status.textContent = '今天练了 ' + (ev.distinct_words ?? 0) + ' 个词，再练 ' + Math.max(0, (ev.required_words ?? 10) - (ev.distinct_words ?? 0)) + ' 个就能生成报告。';
         if (fields) fields.hidden = true;
         if (actions) actions.hidden = false;
+        if (goRecall) goRecall.hidden = false;
+        if (retryButton) retryButton.hidden = true;
         break;
       case 'error':
         stopped = true;
         if (status) status.textContent = '分析失败了，请再试一次。';
         if (fields) fields.hidden = true;
         if (actions) actions.hidden = false;
+        if (retryButton) retryButton.hidden = false;
+        if (goRecall) goRecall.hidden = true;
         break;
     }
   };
@@ -369,6 +380,8 @@ function startReportStream(url, force) {
     if (status) status.textContent = '分析失败了，请再试一次。';
     if (fields) fields.hidden = true;
     if (actions) actions.hidden = false;
+    if (retryButton) retryButton.hidden = false;
+    if (goRecall) goRecall.hidden = true;
   };
 
   fetch(target, {

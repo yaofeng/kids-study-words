@@ -28,7 +28,8 @@
     <ul id="report-live-recommendations"></ul>
   </div>
   <div id="report-live-actions" hidden>
-    <button class="btn btn-primary" type="button" data-report-retry>重新生成</button>
+    <button class="btn btn-primary" type="button" data-report-retry hidden>重新生成</button>
+    <a class="btn btn-primary" id="report-live-go-recall" href="/recall" hidden>去回忆</a>
   </div>
   <noscript>
     <form method="post" action="/reports/{{.Date}}/generate" class="report-generate">
@@ -43,6 +44,9 @@
   {{template "csrf" .}}
   <button class="btn btn-primary" type="submit">{{.GenerateLabel}}</button>
 </form>
+{{end}}
+{{if .GoRecall}}
+<p class="report-generate"><a class="btn btn-primary" href="/recall">去回忆</a></p>
 {{end}}
 {{if .HasReport}}
 {{if eq .ReportStatus "success"}}

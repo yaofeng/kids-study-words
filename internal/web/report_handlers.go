@@ -87,6 +87,7 @@ type reportDetailData struct {
 	Notice                 string
 	ShowGenerate           bool
 	GenerateLabel          string
+	GoRecall               bool
 	Live                   bool
 	Autostart              bool
 }
@@ -319,6 +320,10 @@ func (s *Server) handleReportGenerate(w http.ResponseWriter, r *http.Request) {
 			need = 0
 		}
 		data.Notice = fmt.Sprintf("今天练了 %d 个词，再练 %d 个就能生成报告。", out.DistinctWords, need)
+		// Regenerating now would hit the same gate, so offer practice instead.
+		data.GoRecall = true
+		data.ShowGenerate = false
+		data.Live = false
 	} else {
 		data.Notice = "分析失败了，请再试一次。"
 	}
