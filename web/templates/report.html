@@ -12,7 +12,38 @@
   </div>
 </header>
 {{if not .AIEnabled}}<p class="alert alert-error" role="alert">学习报告需要配置 AI 后才能启用。</p>{{end}}
+{{if .Notice}}<p class="alert alert-error" role="alert">{{.Notice}}</p>{{end}}
 {{if .UpdateFailed}}<p class="alert alert-error" role="alert">本次更新失败，已保留上一次报告。</p>{{end}}
+{{if .Live}}
+<section id="report-live" class="card report-live"
+         data-stream-url="/reports/{{.Date}}/generate"
+         data-done-url="/reports/{{.Date}}"
+         data-autostart="{{if .Autostart}}1{{else}}0{{end}}">
+  <p id="report-live-status">系统正在分析今天的学习情况，请稍后……</p>
+  <div id="report-live-fields" hidden>
+    <p class="report-live-score">得分 <strong id="report-live-score"></strong></p>
+    <p>新学会 <strong id="report-live-learned"></strong> 个单词</p>
+    <p id="report-live-comment"></p>
+    <p id="report-live-next-step"></p>
+    <ul id="report-live-recommendations"></ul>
+  </div>
+  <div id="report-live-actions" hidden>
+    <button class="btn btn-primary" type="button" data-report-retry>重新生成</button>
+  </div>
+  <noscript>
+    <form method="post" action="/reports/{{.Date}}/generate" class="report-generate">
+      {{template "csrf" .}}
+      <button class="btn btn-primary" type="submit">生成今天的报告</button>
+    </form>
+  </noscript>
+</section>
+{{end}}
+{{if .ShowGenerate}}
+<form method="post" action="/reports/{{.Date}}/generate" class="report-generate" data-report-generate>
+  {{template "csrf" .}}
+  <button class="btn btn-primary" type="submit">{{.GenerateLabel}}</button>
+</form>
+{{end}}
 {{if .HasReport}}
 {{if eq .ReportStatus "success"}}
 <section class="card report-hero">

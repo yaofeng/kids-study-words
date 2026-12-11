@@ -257,3 +257,167 @@ document.addEventListener('click', (event) => {
   setTimeout(go, 700); // safety net if `finished` never settles (e.g. hidden tab)
 });
 
+
+// Daily report: stream server-parsed field events as NDJSON. The server never
+// sends raw model JSON; every line is a small event object. Text is written
+// with textContent so model output is never interpreted as HTML.
+function reportCSRFToken() {
+  try {
+    const headers = JSON.parse(document.body.getAttribute('hx-headers') || '{}');
+    return headers['X-CSRF-Token'] || '';
+  } catch {
+    return '';
+  }
+}
+
+function startReportStream(url, force) {
+  const live = document.getElementById('report-live');
+  if (!live) return;
+  const status = document.getElementById('report-live-status');
+  const fields = document.getElementById('report-live-fields');
+  const actions = document.getElementById('report-live-actions');
+  const score = document.getElementById('report-live-score');
+  const learned = document.getElementById('report-live-learned');
+  const comment = document.getElementById('report-live-comment');
+  const nextStep = document.getElementById('report-live-next-step');
+  const recs = document.getElementById('report-live-recommendations');
+  const items = [];
+
+  if (status) status.textContent = '系统正在分析今天的学习情况，请稍后……';
+  if (fields) fields.hidden = true;
+  if (actions) actions.hidden = true;
+  if (comment) comment.textContent = '';
+  if (nextStep) nextStep.textContent = '';
+  if (score) score.textContent = '';
+  if (learned) learned.textContent = '';
+  if (recs) recs.textContent = '';
+
+  const target = force ? url + (url.includes('?') ? '&' : '?') + 'force=1' : url;
+  let stopped = false;
+
+  const handle = (line) => {
+    let ev;
+    try {
+      ev = JSON.parse(line);
+    } catch {
+      return;
+    }
+    switch (ev.type) {
+      case 'score':
+        if (score) score.textContent = ev.value;
+        if (fields) fields.hidden = false;
+        break;
+      case 'newly_learned_count':
+        if (learned) learned.textContent = ev.value;
+        if (fields) fields.hidden = false;
+        break;
+      case 'comment_delta':
+        if (comment) comment.textContent += ev.text;
+        break;
+      case 'next_step_delta':
+        if (nextStep) nextStep.textContent += ev.text;
+        break;
+      case 'recommendation_start': {
+        const li = document.createElement('li');
+        const label = document.createElement('strong');
+        label.textContent = (ev.notebook ? ev.notebook + '：' : '') + ev.word;
+        const reason = document.createElement('span');
+        reason.className = 'report-live-reason';
+        li.appendChild(label);
+        li.appendChild(reason);
+        if (recs) recs.appendChild(li);
+        items[ev.index] = { reason };
+        break;
+      }
+      case 'reason_delta': {
+        const item = items[ev.index];
+        if (item) item.reason.textContent += ev.text;
+        break;
+      }
+      case 'reset':
+        if (comment) comment.textContent = '';
+        if (nextStep) nextStep.textContent = '';
+        if (score) score.textContent = '';
+        if (learned) learned.textContent = '';
+        if (recs) recs.textContent = '';
+        items.length = 0;
+        if (fields) fields.hidden = true;
+        if (status) status.textContent = '正在重新分析今天的学习情况…';
+        break;
+      case 'done':
+        stopped = true;
+        window.location.assign(ev.redirect || live.dataset.doneUrl);
+        break;
+      case 'insufficient':
+        stopped = true;
+        if (status) status.textContent = '今天练了 ' + ev.distinct_words + ' 个词，再练 ' + Math.max(0, ev.required_words - ev.distinct_words) + ' 个就能生成报告。';
+        if (fields) fields.hidden = true;
+        if (actions) actions.hidden = false;
+        break;
+      case 'error':
+        stopped = true;
+        if (status) status.textContent = '分析失败了，请再试一次。';
+        if (fields) fields.hidden = true;
+        if (actions) actions.hidden = false;
+        break;
+    }
+  };
+
+  const fail = () => {
+    if (stopped) return;
+    stopped = true;
+    if (status) status.textContent = '分析失败了，请再试一次。';
+    if (fields) fields.hidden = true;
+    if (actions) actions.hidden = false;
+  };
+
+  fetch(target, {
+    method: 'POST',
+    headers: { 'X-CSRF-Token': reportCSRFToken(), 'Accept': 'application/x-ndjson' },
+  }).then((response) => {
+    if (!response.ok || !response.body) throw new Error('report stream failed');
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const pump = () => reader.read().then(({ done, value }) => {
+      if (done) {
+        if (!stopped && buffer.trim()) handle(buffer.trim());
+        return;
+      }
+      buffer += decoder.decode(value, { stream: true });
+      let newline;
+      while (!stopped && (newline = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, newline).trim();
+        buffer = buffer.slice(newline + 1);
+        if (line) handle(line);
+      }
+      if (stopped) {
+        reader.cancel().catch(() => {});
+        return;
+      }
+      return pump();
+    });
+    return pump();
+  }).catch(fail);
+}
+
+const reportLive = document.getElementById('report-live');
+if (reportLive && reportLive.dataset.autostart === '1') {
+  startReportStream(reportLive.dataset.streamUrl, false);
+}
+
+document.addEventListener('click', (event) => {
+  const retry = event.target.closest('[data-report-retry]');
+  if (!retry) return;
+  const live = document.getElementById('report-live');
+  if (live) startReportStream(live.dataset.streamUrl, true);
+});
+
+document.addEventListener('submit', (event) => {
+  const form = event.target.closest('[data-report-generate]');
+  if (!form) return;
+  const live = document.getElementById('report-live');
+  if (!live) return; // no JS streaming UI: let the plain form POST fall back
+  event.preventDefault();
+  startReportStream(form.action, form.querySelector('input[name="force"]') !== null);
+});

@@ -196,6 +196,7 @@ func (s *Server) routes(staticFS fs.FS) http.Handler {
 
 	mux.HandleFunc("GET /reports", s.handleReportsList)
 	mux.HandleFunc("GET /reports/{date}", s.handleReportDetail)
+	mux.HandleFunc("POST /reports/{date}/generate", s.handleReportGenerate)
 
 	mux.HandleFunc("GET /settings", s.handleSettingsPage)
 	mux.HandleFunc("POST /settings/password", s.handleChangePassword)

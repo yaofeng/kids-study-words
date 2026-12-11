@@ -1234,3 +1234,44 @@
   font-size: .9rem;
   color: #5b6b7f;
 }
+
+/* Manual report generation and the live streaming area. */
+.report-generate {
+  margin-top: 1rem;
+}
+
+.report-live {
+  margin-top: 1rem;
+  padding: 1.25rem;
+}
+
+.report-live #report-live-status {
+  font-weight: 700;
+}
+
+.report-live-fields p,
+#report-live-fields p {
+  margin-top: .4rem;
+  line-height: 1.7;
+}
+
+#report-live-recommendations {
+  margin-top: .6rem;
+  display: flex;
+  flex-direction: column;
+  gap: .35rem;
+}
+
+#report-live-recommendations li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem;
+  padding: .45rem .7rem;
+  border-radius: .75rem;
+  background: rgba(255, 255, 255, .6);
+}
+
+.report-live-reason {
+  color: #5b6b7f;
+  font-size: .9rem;
+}

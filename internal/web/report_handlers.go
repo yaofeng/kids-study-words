@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/yaofeng/kids-study-words/internal/report"
@@ -82,6 +84,11 @@ type reportDetailData struct {
 	NotebookBars           []reportBar
 	TrendBars              []reportTrendBar
 	RecGroups              []reportRecGroup
+	Notice                 string
+	ShowGenerate           bool
+	GenerateLabel          string
+	Live                   bool
+	Autostart              bool
 }
 
 func (s *Server) handleReportsList(w http.ResponseWriter, r *http.Request) {
@@ -149,18 +156,46 @@ func (s *Server) handleReportDetail(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	userID := currentUser(r).ID
-	rep, err := s.store.ReportByUserDate(r.Context(), userID, dateStr)
-	hasReport := err == nil
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		s.fail(w, r, err)
+	rep, hasReport, ok := s.loadReport(w, r, dateStr)
+	if !ok {
 		return
 	}
 	if !hasReport && dateStr != s.now().In(s.loc).Format("2006-01-02") {
 		s.renderError(w, r, http.StatusNotFound, "页面不存在，检查一下网址吧。")
 		return
 	}
+	data, ok := s.buildReportDetail(w, r, dateStr, date, rep, hasReport)
+	if !ok {
+		return
+	}
+	data.Autostart = s.reportGen != nil && r.URL.Query().Get("generate") == "1"
+	if data.Autostart {
+		data.Live = true
+		data.ShowGenerate = false
+	}
+	s.renderReportDetail(w, r, data)
+}
 
+// loadReport loads one report scoped to the current user. The bool reports
+// whether a row exists; store errors other than ErrNotFound render themselves.
+func (s *Server) loadReport(w http.ResponseWriter, r *http.Request, dateStr string) (store.Report, bool, bool) {
+	rep, err := s.store.ReportByUserDate(r.Context(), currentUser(r).ID, dateStr)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.Report{}, false, true
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return store.Report{}, false, false
+	}
+	return rep, true, true
+}
+
+// buildReportDetail assembles the report page data. It renders failures itself
+// and reports false.
+func (s *Server) buildReportDetail(w http.ResponseWriter, r *http.Request, dateStr string, date time.Time,
+	rep store.Report, hasReport bool) (reportDetailData, bool) {
+	today := s.now().In(s.loc).Format("2006-01-02")
+	isToday := dateStr == today
 	data := reportDetailData{
 		Date:      dateStr,
 		Weekday:   s.Weekday(date),
@@ -191,7 +226,7 @@ func (s *Server) handleReportDetail(w http.ResponseWriter, r *http.Request) {
 			recs, err := s.store.ReportRecommendations(r.Context(), rep.ID)
 			if err != nil {
 				s.fail(w, r, err)
-				return
+				return reportDetailData{}, false
 			}
 			data.RecGroups = groupReportRecommendations(recs)
 			if isReportFailureStatus(rep.LastAttemptStatus) && rep.LastAttemptAt != nil &&
@@ -206,6 +241,21 @@ func (s *Server) handleReportDetail(w http.ResponseWriter, r *http.Request) {
 			data.StatusMessage = "生成失败，系统会继续重试。"
 		}
 	}
+	failure := hasReport && isReportFailureStatus(rep.Status)
+	needsReport := !hasReport || rep.Status != store.ReportStatusSuccess
+	data.ShowGenerate = data.AIEnabled && (failure || (isToday && needsReport))
+	if data.ShowGenerate {
+		if failure {
+			data.GenerateLabel = "重新生成"
+		} else {
+			data.GenerateLabel = "生成今天的报告"
+		}
+	}
+	data.Live = data.AIEnabled && (failure || (isToday && needsReport))
+	return data, true
+}
+
+func (s *Server) renderReportDetail(w http.ResponseWriter, r *http.Request, data reportDetailData) {
 	base, ok := s.pageData(w, r, "学习报告", "reports")
 	if !ok {
 		return
@@ -213,6 +263,104 @@ func (s *Server) handleReportDetail(w http.ResponseWriter, r *http.Request) {
 	data.Base = base
 	if err := s.renderer.page(w, http.StatusOK, "report", data); err != nil {
 		s.fail(w, r, err)
+	}
+}
+
+// handleReportGenerate triggers the report for {date}. fetch clients asking for
+// NDJSON get a stream of parsed field events; plain forms get a redirect or the
+// rendered report page.
+func (s *Server) handleReportGenerate(w http.ResponseWriter, r *http.Request) {
+	dateStr, date, ok := s.reportDateParam(w, r)
+	if !ok {
+		return
+	}
+	rep, hasReport, ok := s.loadReport(w, r, dateStr)
+	if !ok {
+		return
+	}
+	if s.reportGen == nil {
+		data, built := s.buildReportDetail(w, r, dateStr, date, rep, hasReport)
+		if !built {
+			return
+		}
+		s.renderReportDetail(w, r, data)
+		return
+	}
+	_ = r.ParseForm()
+	force := r.URL.Query().Get("force") == "1" || r.Form.Get("force") == "1"
+	now := s.now()
+
+	if strings.Contains(r.Header.Get("Accept"), "application/x-ndjson") {
+		s.streamReport(w, r, dateStr, date, now, force)
+		return
+	}
+
+	out, err := s.reportGen.GenerateUserDate(r.Context(), currentUser(r).ID, date, report.Options{
+		Trigger: report.TriggerManual,
+		Cutoff:  now,
+		Force:   force,
+	})
+	if err == nil && out.Status == store.ReportStatusSuccess {
+		http.Redirect(w, r, "/reports/"+dateStr, http.StatusSeeOther)
+		return
+	}
+
+	rep, hasReport, ok = s.loadReport(w, r, dateStr)
+	if !ok {
+		return
+	}
+	data, built := s.buildReportDetail(w, r, dateStr, date, rep, hasReport)
+	if !built {
+		return
+	}
+	if err == nil && out.Status == "insufficient" {
+		need := out.RequiredWords - out.DistinctWords
+		if need < 0 {
+			need = 0
+		}
+		data.Notice = fmt.Sprintf("今天练了 %d 个词，再练 %d 个就能生成报告。", out.DistinctWords, need)
+	} else {
+		data.Notice = "分析失败了，请再试一次。"
+	}
+	s.renderReportDetail(w, r, data)
+}
+
+// streamReport writes NDJSON events as the report is generated. Model output is
+// parsed incrementally server-side; raw JSON never reaches the browser.
+func (s *Server) streamReport(w http.ResponseWriter, r *http.Request, dateStr string, date time.Time, now time.Time, force bool) {
+	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	flusher, _ := w.(http.Flusher)
+	enc := json.NewEncoder(w)
+	write := func(ev report.StreamEvent) {
+		if r.Context().Err() != nil {
+			return
+		}
+		if err := enc.Encode(ev); err == nil && flusher != nil {
+			flusher.Flush()
+		}
+	}
+
+	out, err := s.reportGen.GenerateUserDate(r.Context(), currentUser(r).ID, date, report.Options{
+		Trigger: report.TriggerManual,
+		Cutoff:  now,
+		Force:   force,
+		OnEvent: write,
+	})
+	if r.Context().Err() != nil {
+		return
+	}
+	switch {
+	case err != nil:
+		write(report.StreamEvent{Type: "error", Message: "分析失败了，请再试一次。"})
+	case out.Status == store.ReportStatusSuccess:
+		// The transaction is committed by now, so the client may navigate.
+		write(report.StreamEvent{Type: "done", Redirect: "/reports/" + dateStr})
+	case out.Status == "insufficient":
+		write(report.StreamEvent{Type: "insufficient", DistinctWords: out.DistinctWords, RequiredWords: out.RequiredWords})
+	default:
+		write(report.StreamEvent{Type: "error", Message: "分析失败了，请再试一次。"})
 	}
 }
 
