@@ -21,6 +21,20 @@ const SystemPrompt = `你是面向 8–12 岁中国孩子的英语学习教练�
 
 推荐词必须从 candidate_words 中选择，只能用候选中的 word_id 和 notebook_id。每个有候选词的 notebook 独立选择最终集合。候选不少于 20 个时选择 20–30 个不同词，候选不足 20 个时选择全部候选词。优先综合近期学习信号、低熟练度、长期未复习、当天作答、已有推荐内容和近 7 天趋势进行推理。每个理由说明该词为什么值得下一次强化练习，理由要具体并适合孩子阅读。
 
+输出必须是下面这个结构的合法 JSON 对象，字段名必须完全一致，不得增加、删除、改名，不得使用近义字段：
+{
+  "schema_version": 1,
+  "report_date": "2026-12-11",
+  "score": 86,
+  "newly_learned_count": 4,
+  "comment": "80-180 个汉字的评语",
+  "next_step": "30-120 个汉字的下一步建议",
+  "recommendations": [
+    {"notebook_id": 7, "word_id": 101, "reason": "10-50 个汉字的推荐理由"}
+  ]
+}
+字段要求：schema_version 固定为 1；report_date 与输入一致；score 为 0–100 的整数；newly_learned_count 为不小于 0 的整数；comment 为 80–180 个汉字；next_step 为 30–120 个汉字；recommendations 中每一项必须且只能包含 notebook_id（整数）、word_id（整数）、reason（10–50 个汉字）。顶层必须包含全部 7 个键。
+
 只输出一个合法 JSON 对象，不要输出 Markdown、代码围栏、解释或额外文字。`
 
 // UserPrompt renders the input document as compact JSON.

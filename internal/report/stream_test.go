@@ -130,6 +130,34 @@ func TestFieldExtractorBuffersReasonBeforeIDs(t *testing.T) {
 	}
 }
 
+func TestFieldExtractorAcceptsAliases(t *testing.T) {
+	cases := []struct {
+		numberKey string
+		stepKey   string
+	}{
+		{"new_words_learned", "next_suggestion"},
+		{"new_learning_count", "next_step_advice"},
+	}
+	for _, tc := range cases {
+		raw := `{"score":55,"` + tc.numberKey + `":3,"comment":"c","` + tc.stepKey +
+			`":"下次先复习 pear6。","recommendations":[{"notebook_id":7,"word_id":101,"reason":"r"}]}`
+		events := collectStream(t, raw, byRune)
+		newly := -1
+		var next strings.Builder
+		for _, ev := range events {
+			switch ev.Type {
+			case "newly_learned_count":
+				newly = ev.Value
+			case "next_step_delta":
+				next.WriteString(ev.Text)
+			}
+		}
+		if newly != 3 || next.String() != "下次先复习 pear6。" {
+			t.Fatalf("%s/%s: newly=%d next=%q", tc.numberKey, tc.stepKey, newly, next.String())
+		}
+	}
+}
+
 func TestFieldExtractorSplitAtEveryASCIIByte(t *testing.T) {
 	raw := `{"schema_version":1,"report_date":"2026-12-11","score":86,"newly_learned_count":4,` +
 		`"comment":"hello world","next_step":"step two","recommendations":[]}`

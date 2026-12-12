@@ -33,13 +33,21 @@ const (
 	maxReasonRunes   = 50
 )
 
-// ParseResult strictly decodes and validates one model response. Any failure
-// invalidates the whole output. Error text never includes the raw model output.
+// ParseResult strictly decodes and validates one model response. The output is
+// first normalized (known aliases mapped, unknown fields dropped, missing
+// schema/date filled from the request) so harmless field drift from the model
+// does not invalidate the whole report. Business validation is unchanged. Any
+// failure invalidates the whole output. Error text never includes the raw model
+// output.
 func ParseResult(raw []byte, in Input) (Result, error) {
 	if !utf8.Valid(raw) {
 		return Result{}, errors.New("report: result is not valid UTF-8")
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
+	normalized, err := normalizeResult(raw, in)
+	if err != nil {
+		return Result{}, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(normalized))
 	dec.DisallowUnknownFields()
 	var r Result
 	if err := dec.Decode(&r); err != nil {
@@ -116,4 +124,96 @@ func ParseResult(raw []byte, in Input) (Result, error) {
 		}
 	}
 	return r, nil
+}
+
+// resultAliases maps common model field drift onto the canonical schema.
+// Canonical field names always win when both are present.
+var resultAliases = map[string]string{
+	"new_words_learned":  "newly_learned_count",
+	"new_learning_count": "newly_learned_count",
+	"next_suggestion":    "next_step",
+	"next_step_advice":   "next_step",
+}
+
+var resultTopLevelKeys = map[string]bool{
+	"schema_version":      true,
+	"report_date":         true,
+	"score":               true,
+	"newly_learned_count": true,
+	"comment":             true,
+	"next_step":           true,
+	"recommendations":     true,
+}
+
+// normalizeResult rewrites the model object into the exact output schema:
+// aliases are mapped, unknown top-level and recommendation fields are dropped,
+// and missing schema_version/report_date are filled from the request. Business
+// validation still runs afterwards on the normalized object.
+func normalizeResult(raw []byte, in Input) ([]byte, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	var top map[string]json.RawMessage
+	if err := dec.Decode(&top); err != nil {
+		return nil, fmt.Errorf("report: decode result: %w", err)
+	}
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, errors.New("report: result has trailing content")
+	}
+
+	out := make(map[string]json.RawMessage, len(resultTopLevelKeys))
+	for key, val := range top {
+		if _, isAlias := resultAliases[key]; isAlias {
+			continue
+		}
+		if resultTopLevelKeys[key] {
+			out[key] = val
+		}
+	}
+	for key, val := range top {
+		canonical, ok := resultAliases[key]
+		if !ok {
+			continue
+		}
+		if _, exists := out[canonical]; !exists {
+			out[canonical] = val
+		}
+	}
+	if _, ok := out["schema_version"]; !ok {
+		version, err := json.Marshal(SchemaVersion)
+		if err != nil {
+			return nil, fmt.Errorf("report: normalize schema_version: %w", err)
+		}
+		out["schema_version"] = version
+	}
+	if _, ok := out["report_date"]; !ok {
+		date, err := json.Marshal(in.ReportDate)
+		if err != nil {
+			return nil, fmt.Errorf("report: normalize report_date: %w", err)
+		}
+		out["report_date"] = date
+	}
+	if rawRecs, ok := out["recommendations"]; ok {
+		var recs []map[string]json.RawMessage
+		if err := json.Unmarshal(rawRecs, &recs); err == nil {
+			clean := make([]map[string]json.RawMessage, len(recs))
+			for i, rec := range recs {
+				clean[i] = make(map[string]json.RawMessage, 3)
+				for _, key := range []string{"notebook_id", "word_id", "reason"} {
+					if v, ok := rec[key]; ok {
+						clean[i][key] = v
+					}
+				}
+			}
+			encoded, err := json.Marshal(clean)
+			if err != nil {
+				return nil, fmt.Errorf("report: normalize recommendations: %w", err)
+			}
+			out["recommendations"] = encoded
+		}
+	}
+	normalized, err := json.Marshal(out)
+	if err != nil {
+		return nil, fmt.Errorf("report: normalize result: %w", err)
+	}
+	return normalized, nil
 }
