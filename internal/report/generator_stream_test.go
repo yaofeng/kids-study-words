@@ -1,15 +1,157 @@
 package report
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/yaofeng/kids-study-words/internal/ai"
 	"github.com/yaofeng/kids-study-words/internal/store"
 )
+
+// timeoutError implements net.Error for header-timeout classification.
+type timeoutError struct{}
+
+func (timeoutError) Error() string   { return "i/o timeout" }
+func (timeoutError) Timeout() bool   { return true }
+func (timeoutError) Temporary() bool { return true }
+
+// failingStreamAI emits one delta and then fails.
+type failingStreamAI struct {
+	delta string
+	err   error
+}
+
+func (f failingStreamAI) Complete(context.Context, string, string) (string, error) {
+	return "", f.err
+}
+
+func (f failingStreamAI) CompleteStream(_ context.Context, _, _ string, onDelta func(string) error) error {
+	if f.delta != "" {
+		if err := onDelta(f.delta); err != nil {
+			return err
+		}
+	}
+	return f.err
+}
+
+func captureReportLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return &buf
+}
+
+func lastLogFields(t *testing.T, buf *bytes.Buffer) map[string]any {
+	t.Helper()
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.TrimSpace(lines[i]) == "" {
+			continue
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(lines[i]), &m); err != nil {
+			t.Fatalf("bad log line %q: %v", lines[i], err)
+		}
+		return m
+	}
+	t.Fatal("no log output")
+	return nil
+}
+
+func TestGenerateStreamIdleTimeoutLogsStage(t *testing.T) {
+	logs := captureReportLogs(t)
+	st := newGenStore(t)
+	u, _, _, loc := seedReportUser(t, st, 12)
+	now := time.Date(2026, 12, 11, 20, 0, 0, 0, loc)
+	gen := NewGenerator(st, failingStreamAI{delta: "abc", err: ai.ErrStreamIdle}, loc, func() time.Time { return now })
+	out, err := gen.GenerateUserDate(context.Background(), u.ID, reportDate(loc), Options{
+		Trigger: TriggerManual, Cutoff: now, OnEvent: func(StreamEvent) {},
+	})
+	if err != nil || out.Status != store.ReportStatusTimeout {
+		t.Fatalf("out=%+v err=%v", out, err)
+	}
+	fields := lastLogFields(t, logs)
+	if fields["stage"] != "idle" || fields["bytes"] != float64(3) || fields["attempt"] != float64(1) {
+		t.Fatalf("log fields=%v", fields)
+	}
+	if _, ok := fields["elapsed_ms"]; !ok {
+		t.Fatalf("missing elapsed_ms: %v", fields)
+	}
+	if strings.Contains(logs.String(), "sk-") {
+		t.Fatalf("log leaked a key: %s", logs.String())
+	}
+}
+
+func TestGenerateStreamHeaderTimeoutLogsStage(t *testing.T) {
+	logs := captureReportLogs(t)
+	st := newGenStore(t)
+	u, _, _, loc := seedReportUser(t, st, 12)
+	now := time.Date(2026, 12, 11, 20, 0, 0, 0, loc)
+	gen := NewGenerator(st, failingStreamAI{err: timeoutError{}}, loc, func() time.Time { return now })
+	out, err := gen.GenerateUserDate(context.Background(), u.ID, reportDate(loc), Options{
+		Trigger: TriggerManual, Cutoff: now, OnEvent: func(StreamEvent) {},
+	})
+	if err != nil || out.Status != store.ReportStatusTimeout {
+		t.Fatalf("out=%+v err=%v", out, err)
+	}
+	fields := lastLogFields(t, logs)
+	if fields["stage"] != "header" || fields["bytes"] != float64(0) || fields["attempt"] != float64(1) {
+		t.Fatalf("log fields=%v", fields)
+	}
+}
+
+func TestGenerateStreamTotalTimeoutLogsStage(t *testing.T) {
+	logs := captureReportLogs(t)
+	st := newGenStore(t)
+	u, _, _, loc := seedReportUser(t, st, 12)
+	now := time.Date(2026, 12, 11, 20, 0, 0, 0, loc)
+	gen := NewGenerator(st, &fakeAI{blockUntilDone: true}, loc, func() time.Time { return now })
+	gen.streamTimeout = 20 * time.Millisecond
+	out, err := gen.GenerateUserDate(context.Background(), u.ID, reportDate(loc), Options{
+		Trigger: TriggerManual, Cutoff: now, OnEvent: func(StreamEvent) {},
+	})
+	if err != nil || out.Status != store.ReportStatusTimeout {
+		t.Fatalf("out=%+v err=%v", out, err)
+	}
+	fields := lastLogFields(t, logs)
+	if fields["stage"] != "total" || fields["attempt"] != float64(1) {
+		t.Fatalf("log fields=%v", fields)
+	}
+}
+
+func TestGenerateRetryLogsSecondAttempt(t *testing.T) {
+	logs := captureReportLogs(t)
+	st := newGenStore(t)
+	u, _, _, loc := seedReportUser(t, st, 12)
+	calls := 0
+	fake := &fakeAI{fn: func(string, string) (string, error) {
+		calls++
+		if calls == 1 {
+			return "", &ai.StatusError{Code: 429}
+		}
+		return "", context.DeadlineExceeded
+	}}
+	now := time.Date(2026, 12, 11, 23, 0, 0, 0, loc)
+	gen := NewGenerator(st, fake, loc, func() time.Time { return now })
+	gen.retryDelay = time.Millisecond
+	out, err := gen.GenerateUserDate(context.Background(), u.ID, reportDate(loc), Options{Trigger: TriggerScheduled})
+	if err != nil || out.Status != store.ReportStatusTimeout {
+		t.Fatalf("out=%+v err=%v", out, err)
+	}
+	fields := lastLogFields(t, logs)
+	if fields["stage"] != "total" || fields["attempt"] != float64(2) {
+		t.Fatalf("log fields=%v", fields)
+	}
+}
 
 // scriptedStreamAI feeds fixed chunks through CompleteStream, then returns
 // streamErr. Complete returns repairRaw when set, else a valid result.

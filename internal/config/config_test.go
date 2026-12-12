@@ -68,8 +68,8 @@ func TestLoadAITimeoutDefaults(t *testing.T) {
 	}
 	if cfg.AIRequestTimeout != 90*time.Second ||
 		cfg.AIStreamHeaderTimeout != 30*time.Second ||
-		cfg.AIStreamIdleTimeout != 65*time.Second ||
-		cfg.AIStreamTotalTimeout != 5*time.Minute {
+		cfg.AIStreamIdleTimeout != 120*time.Second ||
+		cfg.AIStreamTotalTimeout != 10*time.Minute {
 		t.Fatalf("unexpected AI timeout defaults: %+v", cfg)
 	}
 }

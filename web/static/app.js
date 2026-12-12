@@ -270,6 +270,35 @@ function reportCSRFToken() {
   }
 }
 
+// Elapsed-seconds counter shown while the report is being generated.
+let reportElapsedTimer = null;
+let reportElapsedStart = 0;
+
+function stopReportElapsed() {
+  if (reportElapsedTimer) {
+    clearInterval(reportElapsedTimer);
+    reportElapsedTimer = null;
+  }
+}
+
+function startReportElapsed() {
+  const el = document.getElementById('report-live-elapsed');
+  stopReportElapsed();
+  reportElapsedStart = Date.now();
+  if (!el) return;
+  el.hidden = false;
+  el.textContent = '已等待 0 秒';
+  reportElapsedTimer = setInterval(() => {
+    el.textContent = '已等待 ' + Math.floor((Date.now() - reportElapsedStart) / 1000) + ' 秒';
+  }, 1000);
+}
+
+function hideReportElapsed() {
+  stopReportElapsed();
+  const el = document.getElementById('report-live-elapsed');
+  if (el) el.hidden = true;
+}
+
 function startReportStream(url, force) {
   const live = document.getElementById('report-live');
   if (!live) return;
@@ -288,6 +317,7 @@ function startReportStream(url, force) {
 
   if (status) status.textContent = '系统正在分析今天的学习情况，请稍后……';
   if (hint) hint.hidden = false;
+  startReportElapsed();
   if (fields) fields.hidden = true;
   if (actions) actions.hidden = true;
   if (retryButton) retryButton.hidden = true;
@@ -312,11 +342,13 @@ function startReportStream(url, force) {
       case 'score':
         if (score) score.textContent = ev.value ?? 0;
         if (hint) hint.hidden = true;
+        hideReportElapsed();
         if (fields) fields.hidden = false;
         break;
       case 'newly_learned_count':
         if (learned) learned.textContent = ev.value ?? 0;
         if (hint) hint.hidden = true;
+        hideReportElapsed();
         if (fields) fields.hidden = false;
         break;
       case 'comment_delta':
@@ -351,6 +383,7 @@ function startReportStream(url, force) {
         items.length = 0;
         if (fields) fields.hidden = true;
         if (hint) hint.hidden = false;
+        startReportElapsed();
         if (actions) actions.hidden = true;
         if (retryButton) retryButton.hidden = true;
         if (goRecall) goRecall.hidden = true;
@@ -358,6 +391,7 @@ function startReportStream(url, force) {
         break;
       case 'done':
         stopped = true;
+        hideReportElapsed();
         window.location.assign(ev.redirect || live.dataset.doneUrl);
         break;
       case 'insufficient':
@@ -365,15 +399,17 @@ function startReportStream(url, force) {
         if (status) status.textContent = '今天练了 ' + (ev.distinct_words ?? 0) + ' 个词，再练 ' + Math.max(0, (ev.required_words ?? 10) - (ev.distinct_words ?? 0)) + ' 个就能生成报告。';
         if (fields) fields.hidden = true;
         if (hint) hint.hidden = true;
+        hideReportElapsed();
         if (actions) actions.hidden = false;
         if (goRecall) goRecall.hidden = false;
         if (retryButton) retryButton.hidden = true;
         break;
       case 'error':
         stopped = true;
-        if (status) status.textContent = '分析失败了，请再试一次。';
+        if (status) status.textContent = ev.message || '分析失败了，请再试一次。';
         if (fields) fields.hidden = true;
         if (hint) hint.hidden = true;
+        hideReportElapsed();
         if (actions) actions.hidden = false;
         if (retryButton) retryButton.hidden = false;
         if (goRecall) goRecall.hidden = true;
@@ -387,6 +423,7 @@ function startReportStream(url, force) {
     if (status) status.textContent = '分析失败了，请再试一次。';
     if (fields) fields.hidden = true;
     if (hint) hint.hidden = true;
+    hideReportElapsed();
     if (actions) actions.hidden = false;
     if (retryButton) retryButton.hidden = false;
     if (goRecall) goRecall.hidden = true;

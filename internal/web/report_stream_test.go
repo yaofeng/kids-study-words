@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -163,6 +164,47 @@ func streamRequest(t *testing.T, tc *testClient, path string) *httptest.Response
 	req.Header.Set("Accept", "application/x-ndjson")
 	req.Header.Set("X-CSRF-Token", tc.csrf)
 	return tc.do(req)
+}
+
+func TestReportStreamTimeoutMessage(t *testing.T) {
+	gen := &scriptedReportGen{out: report.Outcome{Status: store.ReportStatusTimeout}}
+	tc := newAuthedTestClientWithOptions(t, func(o *Options) { o.ReportGen = gen })
+	resp := streamRequest(t, tc, "/reports/today/generate")
+	events := parseNDJSON(t, resp.Body.Bytes())
+	last := events[len(events)-1]
+	if last.Type != "error" || !strings.Contains(last.Message, "已等待") ||
+		!strings.Contains(last.Message, "AI_STREAM_IDLE_TIMEOUT") ||
+		!strings.Contains(last.Message, "AI_STREAM_TOTAL_TIMEOUT") {
+		t.Fatalf("timeout message=%+v", last)
+	}
+}
+
+func TestReportGenerateFormTimeoutNotice(t *testing.T) {
+	gen := &scriptedReportGen{out: report.Outcome{Status: store.ReportStatusTimeout}}
+	tc := newAuthedTestClientWithOptions(t, func(o *Options) { o.ReportGen = gen })
+	resp := tc.postForm("/reports/today/generate", url.Values{})
+	body := resp.Body.String()
+	if resp.Code != http.StatusOK || !strings.Contains(body, "已等待") ||
+		!strings.Contains(body, "AI_REQUEST_TIMEOUT") {
+		t.Fatalf("code=%d body=%s", resp.Code, body)
+	}
+}
+
+func TestReportPageShowsElapsedWait(t *testing.T) {
+	tc := newAuthedTestClientWithReportGen(t)
+	body := tc.get("/reports/today?generate=1").Body.String()
+	if !strings.Contains(body, `id="report-live-elapsed"`) {
+		t.Fatalf("elapsed element missing: %s", body)
+	}
+	js, err := os.ReadFile("../../web/static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"report-live-elapsed", "已等待"} {
+		if !strings.Contains(string(js), want) {
+			t.Fatalf("app.js is missing %q", want)
+		}
+	}
 }
 
 func TestReportStreamZeroValuesKeepValue(t *testing.T) {
