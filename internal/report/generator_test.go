@@ -383,8 +383,9 @@ func TestGenerateContextCanceledDoesNotRecordFailure(t *testing.T) {
 
 	done := make(chan struct{})
 	var genErr error
+	var out Outcome
 	go func() {
-		_, genErr = gen.GenerateUserDate(ctx, u.ID, reportDate(loc), Options{Trigger: TriggerScheduled})
+		out, genErr = gen.GenerateUserDate(ctx, u.ID, reportDate(loc), Options{Trigger: TriggerScheduled})
 		close(done)
 	}()
 	<-fake.started
@@ -393,8 +394,62 @@ func TestGenerateContextCanceledDoesNotRecordFailure(t *testing.T) {
 	if !errors.Is(genErr, context.Canceled) && !errors.Is(genErr, context.DeadlineExceeded) {
 		t.Fatalf("err=%v", genErr)
 	}
+	if out.Status != StatusCanceled {
+		t.Fatalf("outcome=%+v, want canceled", out)
+	}
 	r, err := st.ReportByUserDate(context.Background(), u.ID, "2026-12-11")
 	if err != nil || r.Status != store.ReportStatusRunning {
 		t.Fatalf("report=%+v err=%v", r, err)
+	}
+	if r.LastAttemptStatus != "" || r.LastError != "" {
+		t.Fatalf("canceled generation wrote a failure: %+v", r)
+	}
+}
+
+func TestGenerateCanceledKeepsExistingSuccess(t *testing.T) {
+	st := newGenStore(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	u, nb, words, loc := seedReportUser(t, st, 12)
+	seedExistingReport(t, st, u, nb, words[0].ID, loc)
+	if _, _, err := st.AnswerWord(ctx, nb.ID, words[0].ID, true,
+		time.Date(2026, 12, 11, 20, 30, 0, 0, loc)); err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeAI{blockUntilDone: true, started: make(chan struct{}, 1)}
+	now := time.Date(2026, 12, 11, 21, 0, 0, 0, loc)
+	gen := NewGenerator(st, fake, loc, func() time.Time { return now })
+
+	done := make(chan struct{})
+	var genErr error
+	var out Outcome
+	go func() {
+		out, genErr = gen.GenerateUserDate(ctx, u.ID, reportDate(loc),
+			Options{Trigger: TriggerManual, Cutoff: now})
+		close(done)
+	}()
+	<-fake.started
+	cancel()
+	<-done
+	if !errors.Is(genErr, context.Canceled) {
+		t.Fatalf("err=%v", genErr)
+	}
+	if out.Status != StatusCanceled {
+		t.Fatalf("outcome=%+v", out)
+	}
+	r, err := st.ReportByUserDate(context.Background(), u.ID, "2026-12-11")
+	if err != nil || r.Status != store.ReportStatusSuccess || r.Revision != 1 ||
+		r.Score == nil || *r.Score != 70 {
+		t.Fatalf("successful report changed: %+v err=%v", r, err)
+	}
+	if r.LastAttemptStatus != store.ReportStatusSuccess || r.LastError != "" {
+		t.Fatalf("failure fields changed: %+v", r)
+	}
+}
+
+func TestNewGeneratorWithTimeouts(t *testing.T) {
+	gen := NewGeneratorWithTimeouts(nil, nil, time.UTC, time.Now, 90*time.Second, 5*time.Minute)
+	if gen.requestTimeout != 90*time.Second || gen.streamTimeout != 5*time.Minute {
+		t.Fatalf("timeouts: request=%v stream=%v", gen.requestTimeout, gen.streamTimeout)
 	}
 }

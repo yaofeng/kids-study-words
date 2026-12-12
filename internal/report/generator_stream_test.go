@@ -249,7 +249,7 @@ func TestGenerateStreamTimeoutNoRepair(t *testing.T) {
 	now := time.Date(2026, 12, 11, 20, 0, 0, 0, loc)
 	fake := &fakeAI{blockUntilDone: true}
 	gen := NewGenerator(st, fake, loc, func() time.Time { return now })
-	gen.requestTimeout = 20 * time.Millisecond
+	gen.streamTimeout = 20 * time.Millisecond
 	out, err := gen.GenerateUserDate(context.Background(), u.ID, reportDate(loc), Options{
 		Trigger: TriggerManual, Cutoff: now, OnEvent: func(StreamEvent) {},
 	})
@@ -258,6 +258,22 @@ func TestGenerateStreamTimeoutNoRepair(t *testing.T) {
 	}
 	if fake.streamCallCount() != 1 || fake.callCount() != 0 {
 		t.Fatalf("streamCalls=%d calls=%d", fake.streamCallCount(), fake.callCount())
+	}
+}
+
+func TestGenerateStreamIgnoresRequestTimeout(t *testing.T) {
+	st := newGenStore(t)
+	u, _, _, loc := seedReportUser(t, st, 12)
+	now := time.Date(2026, 12, 11, 20, 0, 0, 0, loc)
+	fake := &fakeAI{}
+	gen := NewGenerator(st, fake, loc, func() time.Time { return now })
+	gen.requestTimeout = time.Nanosecond
+	gen.streamTimeout = 2 * time.Second
+	out, err := gen.GenerateUserDate(context.Background(), u.ID, reportDate(loc), Options{
+		Trigger: TriggerManual, Cutoff: now, OnEvent: func(StreamEvent) {},
+	})
+	if err != nil || out.Status != store.ReportStatusSuccess {
+		t.Fatalf("streaming must use streamTimeout, not requestTimeout: out=%+v err=%v", out, err)
 	}
 }
 

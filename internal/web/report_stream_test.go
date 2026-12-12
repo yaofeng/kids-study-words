@@ -365,6 +365,7 @@ func TestReportPageRendersLivePlaceholder(t *testing.T) {
 	body := tc.get("/reports/today?generate=1").Body.String()
 	for _, want := range []string{
 		"系统正在分析今天的学习情况，请稍后……",
+		"仍在分析中，通常需要 20–60 秒",
 		`id="report-live"`,
 		`data-autostart="1"`,
 		`id="report-live-go-recall"`,
