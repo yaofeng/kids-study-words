@@ -139,11 +139,17 @@ func readPassword(prompt string) (string, error) {
 // newReportGenerator builds the generator shared by the nightly scheduler and
 // the manual trigger. It returns nil unless AI is fully configured.
 func newReportGenerator(cfg config.Config, st *store.Store, now func() time.Time) *report.Generator {
-	client := ai.New(cfg.AIBaseURL, cfg.AIAPIKey, cfg.AIModel, 35*time.Second)
+	// No whole-request http.Client.Timeout: a report stream is long, and the
+	// generator bounds it with the streaming total/idle timeouts instead.
+	client := ai.NewWithOptions(cfg.AIBaseURL, cfg.AIAPIKey, cfg.AIModel, ai.ClientOptions{
+		ResponseHeaderTimeout: cfg.AIStreamHeaderTimeout,
+		IdleTimeout:           cfg.AIStreamIdleTimeout,
+	})
 	if !client.Enabled() {
 		return nil
 	}
-	return report.NewGenerator(st, client, cfg.Location, now)
+	return report.NewGeneratorWithTimeouts(st, client, cfg.Location, now,
+		cfg.AIRequestTimeout, cfg.AIStreamTotalTimeout)
 }
 
 // buildWebOptions keeps the serve-time options in one testable place so the

@@ -274,6 +274,7 @@ function startReportStream(url, force) {
   const live = document.getElementById('report-live');
   if (!live) return;
   const status = document.getElementById('report-live-status');
+  const hint = document.getElementById('report-live-hint');
   const fields = document.getElementById('report-live-fields');
   const actions = document.getElementById('report-live-actions');
   const score = document.getElementById('report-live-score');
@@ -286,6 +287,7 @@ function startReportStream(url, force) {
   const items = [];
 
   if (status) status.textContent = '系统正在分析今天的学习情况，请稍后……';
+  if (hint) hint.hidden = false;
   if (fields) fields.hidden = true;
   if (actions) actions.hidden = true;
   if (retryButton) retryButton.hidden = true;
@@ -309,10 +311,12 @@ function startReportStream(url, force) {
     switch (ev.type) {
       case 'score':
         if (score) score.textContent = ev.value ?? 0;
+        if (hint) hint.hidden = true;
         if (fields) fields.hidden = false;
         break;
       case 'newly_learned_count':
         if (learned) learned.textContent = ev.value ?? 0;
+        if (hint) hint.hidden = true;
         if (fields) fields.hidden = false;
         break;
       case 'comment_delta':
@@ -346,6 +350,7 @@ function startReportStream(url, force) {
         if (recs) recs.textContent = '';
         items.length = 0;
         if (fields) fields.hidden = true;
+        if (hint) hint.hidden = false;
         if (actions) actions.hidden = true;
         if (retryButton) retryButton.hidden = true;
         if (goRecall) goRecall.hidden = true;
@@ -359,6 +364,7 @@ function startReportStream(url, force) {
         stopped = true;
         if (status) status.textContent = '今天练了 ' + (ev.distinct_words ?? 0) + ' 个词，再练 ' + Math.max(0, (ev.required_words ?? 10) - (ev.distinct_words ?? 0)) + ' 个就能生成报告。';
         if (fields) fields.hidden = true;
+        if (hint) hint.hidden = true;
         if (actions) actions.hidden = false;
         if (goRecall) goRecall.hidden = false;
         if (retryButton) retryButton.hidden = true;
@@ -367,6 +373,7 @@ function startReportStream(url, force) {
         stopped = true;
         if (status) status.textContent = '分析失败了，请再试一次。';
         if (fields) fields.hidden = true;
+        if (hint) hint.hidden = true;
         if (actions) actions.hidden = false;
         if (retryButton) retryButton.hidden = false;
         if (goRecall) goRecall.hidden = true;
@@ -379,6 +386,7 @@ function startReportStream(url, force) {
     stopped = true;
     if (status) status.textContent = '分析失败了，请再试一次。';
     if (fields) fields.hidden = true;
+    if (hint) hint.hidden = true;
     if (actions) actions.hidden = false;
     if (retryButton) retryButton.hidden = false;
     if (goRecall) goRecall.hidden = true;

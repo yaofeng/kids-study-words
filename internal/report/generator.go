@@ -47,12 +47,16 @@ type Options struct {
 
 // Outcome summarises one generation attempt.
 type Outcome struct {
-	Status        string // store status or "insufficient"/"busy"
+	Status        string // store status or "insufficient"/"busy"/"canceled"
 	DistinctWords int
 	RequiredWords int
 	ReportDate    string
 	Revision      int
 }
+
+// StatusCanceled means the caller went away (for example the browser closed
+// the page). It is never persisted as a model failure.
+const StatusCanceled = "canceled"
 
 // Generator orchestrates report generation for one user and day.
 type Generator struct {
@@ -61,11 +65,13 @@ type Generator struct {
 	loc            *time.Location
 	now            func() time.Time
 	requestTimeout time.Duration
+	streamTimeout  time.Duration
 	retryDelay     time.Duration
 	staleAfter     time.Duration
 }
 
-// NewGenerator builds a generator with production timeouts.
+// NewGenerator builds a generator with production timeouts: 90s for
+// non-streaming requests and 5 minutes for a whole streamed response.
 func NewGenerator(st *store.Store, aiClient AI, loc *time.Location, now func() time.Time) *Generator {
 	if loc == nil {
 		loc = time.Local
@@ -78,10 +84,25 @@ func NewGenerator(st *store.Store, aiClient AI, loc *time.Location, now func() t
 		ai:             aiClient,
 		loc:            loc,
 		now:            now,
-		requestTimeout: 30 * time.Second,
+		requestTimeout: 90 * time.Second,
+		streamTimeout:  5 * time.Minute,
 		retryDelay:     2 * time.Second,
 		staleAfter:     5 * time.Minute,
 	}
+}
+
+// NewGeneratorWithTimeouts overrides the non-streaming and streaming total
+// timeouts, typically from configuration. Non-positive values keep defaults.
+func NewGeneratorWithTimeouts(st *store.Store, aiClient AI, loc *time.Location, now func() time.Time,
+	requestTimeout, streamTimeout time.Duration) *Generator {
+	g := NewGenerator(st, aiClient, loc, now)
+	if requestTimeout > 0 {
+		g.requestTimeout = requestTimeout
+	}
+	if streamTimeout > 0 {
+		g.streamTimeout = streamTimeout
+	}
+	return g
 }
 
 // GenerateUserDate generates (or skips, or fails) one user's report for date.
@@ -187,7 +208,7 @@ func (g *Generator) GenerateUserDate(ctx context.Context, userID int64, date tim
 		raw, emitted, err := g.streamComplete(ctx, userPrompt, in, opts.OnEvent)
 		if err != nil {
 			if ctx.Err() != nil {
-				return Outcome{Status: "canceled", ReportDate: dateStr}, ctx.Err()
+				return Outcome{Status: StatusCanceled, ReportDate: dateStr}, ctx.Err()
 			}
 			if emitted {
 				opts.OnEvent(StreamEvent{Type: "reset"})
@@ -298,7 +319,7 @@ func (g *Generator) streamComplete(ctx context.Context, userPrompt string, in In
 	})
 
 	call := func(ext *FieldExtractor) error {
-		cctx, cancel := context.WithTimeout(ctx, g.requestTimeout)
+		cctx, cancel := context.WithTimeout(ctx, g.streamTimeout)
 		defer cancel()
 		return g.ai.CompleteStream(cctx, SystemPrompt, userPrompt, func(delta string) error {
 			raw.WriteString(delta)
@@ -367,7 +388,8 @@ func (g *Generator) recordError(ctx context.Context, userID int64, dateStr strin
 	trigger Trigger, cause error) (Outcome, error) {
 	status := store.ReportStatusModelError
 	var netErr net.Error
-	if errors.Is(cause, context.DeadlineExceeded) || (errors.As(cause, &netErr) && netErr.Timeout()) {
+	if errors.Is(cause, context.DeadlineExceeded) || errors.Is(cause, ai.ErrStreamIdle) ||
+		(errors.As(cause, &netErr) && netErr.Timeout()) {
 		status = store.ReportStatusTimeout
 	}
 	return g.recordFailure(ctx, userID, dateStr, cutoff, trigger, status, cause)
@@ -376,7 +398,7 @@ func (g *Generator) recordError(ctx context.Context, userID int64, dateStr strin
 func (g *Generator) recordFailure(ctx context.Context, userID int64, dateStr string, cutoff time.Time,
 	trigger Trigger, status string, cause error) (Outcome, error) {
 	if ctx.Err() != nil {
-		return Outcome{Status: "canceled", ReportDate: dateStr}, ctx.Err()
+		return Outcome{Status: StatusCanceled, ReportDate: dateStr}, ctx.Err()
 	}
 	if err := g.store.SaveReportFailure(ctx, store.FailureParams{
 		UserID: userID, ReportDate: dateStr, Status: status,

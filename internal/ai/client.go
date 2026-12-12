@@ -32,10 +32,22 @@ const (
 
 // Client is an OpenAI-compatible chat completion client.
 type Client struct {
-	baseURL string
-	apiKey  string
-	model   string
-	http    *http.Client
+	baseURL     string
+	apiKey      string
+	model       string
+	http        *http.Client
+	idleTimeout time.Duration
+}
+
+// ClientOptions tunes HTTP and streaming timeouts.
+type ClientOptions struct {
+	// Timeout bounds a whole request, including a streamed body. Leave zero
+	// for streaming clients so long reports are not cut off.
+	Timeout time.Duration
+	// ResponseHeaderTimeout bounds the wait for response headers.
+	ResponseHeaderTimeout time.Duration
+	// IdleTimeout bounds the gap between streamed chunks. Zero disables it.
+	IdleTimeout time.Duration
 }
 
 // New builds a client. A zero timeout means fifteen seconds.
@@ -43,11 +55,26 @@ func New(baseURL, apiKey, model string, timeout time.Duration) *Client {
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
+	return NewWithOptions(baseURL, apiKey, model, ClientOptions{Timeout: timeout})
+}
+
+// NewWithOptions builds a client with transport-level and streaming timeouts.
+// Unlike New, a zero ClientOptions.Timeout leaves the request unbounded.
+func NewWithOptions(baseURL, apiKey, model string, opts ClientOptions) *Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if opts.ResponseHeaderTimeout > 0 {
+		transport.ResponseHeaderTimeout = opts.ResponseHeaderTimeout
+	}
+	hc := &http.Client{Transport: transport}
+	if opts.Timeout > 0 {
+		hc.Timeout = opts.Timeout
+	}
 	return &Client{
-		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		apiKey:  strings.TrimSpace(apiKey),
-		model:   strings.TrimSpace(model),
-		http:    &http.Client{Timeout: timeout},
+		baseURL:     strings.TrimRight(strings.TrimSpace(baseURL), "/"),
+		apiKey:      strings.TrimSpace(apiKey),
+		model:       strings.TrimSpace(model),
+		http:        hc,
+		idleTimeout: opts.IdleTimeout,
 	}
 }
 

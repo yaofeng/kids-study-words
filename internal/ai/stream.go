@@ -10,7 +10,13 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
+	"time"
 )
+
+// ErrStreamIdle is returned when the model stops sending chunks for longer
+// than the configured idle timeout.
+var ErrStreamIdle = errors.New("ai: stream idle timeout")
 
 // streamChunk is one OpenAI-compatible SSE delta.
 type streamChunk struct {
@@ -27,6 +33,13 @@ type streamChunk struct {
 func (c *Client) CompleteStream(ctx context.Context, systemPrompt, userPrompt string, onDelta func(string) error) error {
 	if !c.Enabled() {
 		return errors.New("ai: client is not configured")
+	}
+	var cancel context.CancelFunc
+	if c.idleTimeout > 0 {
+		// The idle watchdog cancels this derived context, which aborts the
+		// body read without touching the caller's context.
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
 	}
 	payload, err := json.Marshal(chatRequest{
 		Model: c.model,
@@ -59,12 +72,33 @@ func (c *Client) CompleteStream(ctx context.Context, systemPrompt, userPrompt st
 		return &StatusError{Code: resp.StatusCode}
 	}
 
+	var idleTimer *time.Timer
+	var idleFired atomic.Bool
+	if c.idleTimeout > 0 {
+		idleTimer = time.AfterFunc(c.idleTimeout, func() {
+			idleFired.Store(true)
+			cancel()
+		})
+		defer idleTimer.Stop()
+	}
+	resetIdle := func() {
+		if idleTimer != nil {
+			idleTimer.Reset(c.idleTimeout)
+		}
+	}
+
 	reader := bufio.NewReader(resp.Body)
 	total := 0
 	done := false
 	for {
 		line, readErr := reader.ReadString('\n')
+		if len(line) > 0 {
+			resetIdle()
+		}
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			if idleFired.Load() {
+				return ErrStreamIdle
+			}
 			return fmt.Errorf("ai: read stream: %w", readErr)
 		}
 		line = strings.TrimRight(line, "\r\n")

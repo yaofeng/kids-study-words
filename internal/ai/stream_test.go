@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -120,6 +121,67 @@ func TestCompleteStreamOnDeltaErrorStops(t *testing.T) {
 	err := New(srv.URL, "key", "m", time.Second).CompleteStream(
 		context.Background(), "sys", "user", func(string) error { return stop })
 	if !errors.Is(err, stop) {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestCompleteStreamToleratesGapsAndLongStreams(t *testing.T) {
+	// Scaled-down version of the production budget (5s chunk gaps inside a
+	// 3-minute stream): chunks arrive every 50ms with a 300ms idle budget, and
+	// the stream runs far longer than one idle window.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for i := 0; i < 30; i++ {
+			io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n")
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	var got strings.Builder
+	c := NewWithOptions(srv.URL, "key", "m", ClientOptions{IdleTimeout: 300 * time.Millisecond})
+	if err := c.CompleteStream(context.Background(), "sys", "user", func(d string) error {
+		got.WriteString(d)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got.Len() != 30 {
+		t.Fatalf("deltas=%d", got.Len())
+	}
+}
+
+func TestCompleteStreamIdleTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n")
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		time.Sleep(400 * time.Millisecond)
+		io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	c := NewWithOptions(srv.URL, "key", "m", ClientOptions{IdleTimeout: 100 * time.Millisecond})
+	err := c.CompleteStream(context.Background(), "sys", "user", func(string) error { return nil })
+	if !errors.Is(err, ErrStreamIdle) {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestCompleteStreamResponseHeaderTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	c := NewWithOptions(srv.URL, "key", "m", ClientOptions{ResponseHeaderTimeout: 50 * time.Millisecond})
+	err := c.CompleteStream(context.Background(), "sys", "user", func(string) error { return nil })
+	var netErr net.Error
+	if err == nil || !errors.As(err, &netErr) || !netErr.Timeout() {
 		t.Fatalf("err=%v", err)
 	}
 }
