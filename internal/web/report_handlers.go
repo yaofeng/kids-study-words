@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yaofeng/kids-study-words/internal/report"
@@ -203,6 +204,7 @@ func (s *Server) buildReportDetail(w http.ResponseWriter, r *http.Request, dateS
 		HasReport: hasReport,
 		AIEnabled: s.reportsAIEnabled(),
 	}
+	runningFresh := false
 	if hasReport {
 		data.ReportStatus = rep.Status
 		data.Updated = rep.Revision > 1
@@ -237,22 +239,29 @@ func (s *Server) buildReportDetail(w http.ResponseWriter, r *http.Request, dateS
 		case store.ReportStatusSkipped:
 			data.StatusMessage = "当天练习不足 10 个不同单词，未生成报告。"
 		case store.ReportStatusRunning:
-			data.StatusMessage = "正在生成…"
+			if rep.ClaimedAt != nil && s.now().Sub(*rep.ClaimedAt) < report.ClaimLease {
+				runningFresh = true
+				data.StatusMessage = "正在生成…"
+			} else {
+				data.StatusMessage = "上次生成已中断，可重新生成。"
+			}
 		default:
 			data.StatusMessage = reportFailureReason(rep)
 		}
 	}
 	failure := hasReport && isReportFailureStatus(rep.Status)
+	staleRunning := hasReport && rep.Status == store.ReportStatusRunning && !runningFresh
 	needsReport := !hasReport || rep.Status != store.ReportStatusSuccess
-	data.ShowGenerate = data.AIEnabled && (failure || (isToday && needsReport))
-	if data.ShowGenerate {
-		if failure {
+	canGenerate := data.AIEnabled && !runningFresh && (failure || staleRunning || (isToday && needsReport))
+	data.ShowGenerate = canGenerate
+	if canGenerate {
+		if failure || staleRunning {
 			data.GenerateLabel = "重新生成报告"
 		} else {
 			data.GenerateLabel = "生成今天的报告"
 		}
 	}
-	data.Live = data.AIEnabled && (failure || (isToday && needsReport))
+	data.Live = canGenerate
 	return data, true
 }
 
@@ -395,7 +404,10 @@ func (s *Server) streamReport(w http.ResponseWriter, r *http.Request, dateStr st
 	w.Header().Set("X-Accel-Buffering", "no")
 	flusher, _ := w.(http.Flusher)
 	enc := json.NewEncoder(w)
+	var writeMu sync.Mutex
 	write := func(ev report.StreamEvent) {
+		writeMu.Lock()
+		defer writeMu.Unlock()
 		if r.Context().Err() != nil {
 			return
 		}
@@ -405,12 +417,42 @@ func (s *Server) streamReport(w http.ResponseWriter, r *http.Request, dateStr st
 	}
 
 	started := time.Now()
+	// A silent stream is killed by proxies with a short read timeout. Send a
+	// heartbeat while the model is thinking so the connection keeps flowing.
+	interval := s.heartbeatInterval
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
+	stopHeartbeat := make(chan struct{})
+	var heartbeatWG sync.WaitGroup
+	heartbeatWG.Add(1)
+	go func() {
+		defer heartbeatWG.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				write(report.StreamEvent{
+					Type:     "ping",
+					ElapsedS: int(time.Since(started).Seconds()),
+				})
+			case <-stopHeartbeat:
+				return
+			case <-r.Context().Done():
+				return
+			}
+		}
+	}()
+
 	out, err := s.reportGen.GenerateUserDate(r.Context(), currentUser(r).ID, date, report.Options{
 		Trigger: report.TriggerManual,
 		Cutoff:  now,
 		Force:   force,
 		OnEvent: write,
 	})
+	close(stopHeartbeat)
+	heartbeatWG.Wait()
 	if r.Context().Err() != nil {
 		return
 	}
@@ -447,7 +489,7 @@ func encodeReportEvent(enc *json.Encoder, ev report.StreamEvent) error {
 }
 func isReportFailureStatus(status string) bool {
 	switch status {
-	case store.ReportStatusParseError, store.ReportStatusTimeout,
+	case store.ReportStatusCanceled, store.ReportStatusParseError, store.ReportStatusTimeout,
 		store.ReportStatusModelError, store.ReportStatusInternalError:
 		return true
 	}

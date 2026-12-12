@@ -9,7 +9,7 @@ import (
 // StreamEvent is one server-parsed event; the browser renders these fields
 // only and never sees raw model JSON.
 type StreamEvent struct {
-	Type          string `json:"type"` // score/newly_learned_count/comment_delta/next_step_delta/recommendation_start/reason_delta/reset
+	Type          string `json:"type"` // score/newly_learned_count/comment_delta/next_step_delta/recommendation_start/reason_delta/reset/ping
 	Value         int    `json:"value,omitempty"`
 	Text          string `json:"text,omitempty"`
 	Index         int    `json:"index,omitempty"`
@@ -19,6 +19,7 @@ type StreamEvent struct {
 	RequiredWords int    `json:"required_words,omitempty"`
 	Redirect      string `json:"redirect,omitempty"`
 	Message       string `json:"message,omitempty"`
+	ElapsedS      int    `json:"elapsed_s,omitempty"`
 }
 
 type streamRole int

@@ -262,6 +262,54 @@ func (s *Store) SaveReport(ctx context.Context, p SaveReportParams) error {
 	return nil
 }
 
+// ReleaseReportClaim clears an in-flight lease after a canceled request. A
+// successful report keeps its content and only loses claimed_at; a running row
+// becomes a retryable canceled row. Rows whose lease was already cleared by a
+// terminal write are left untouched, so a recorded failure or success is never
+// overwritten.
+func (s *Store) ReleaseReportClaim(ctx context.Context, userID int64, reportDate string, now time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("release report claim: begin: %w", err)
+	}
+	defer tx.Rollback()
+
+	var status string
+	err = tx.QueryRowContext(ctx, `
+		SELECT status FROM reports
+		WHERE user_id = ? AND report_date = ? AND claimed_at IS NOT NULL`,
+		userID, reportDate).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("release report claim: load: %w", err)
+	}
+
+	if status == ReportStatusSuccess {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE reports SET claimed_at = NULL, updated_at = ?
+			WHERE user_id = ? AND report_date = ?`,
+			formatTime(now), userID, reportDate); err != nil {
+			return fmt.Errorf("release report claim: update success row: %w", err)
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE reports
+			SET status = ?, claimed_at = NULL,
+			    last_attempt_status = ?, last_attempt_at = ?, updated_at = ?
+			WHERE user_id = ? AND report_date = ?`,
+			ReportStatusCanceled, ReportStatusCanceled, formatTime(now), formatTime(now),
+			userID, reportDate); err != nil {
+			return fmt.Errorf("release report claim: update: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("release report claim: commit: %w", err)
+	}
+	return nil
+}
+
 // FailureParams describes one failed report attempt.
 type FailureParams struct {
 	UserID     int64

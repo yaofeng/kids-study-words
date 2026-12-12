@@ -25,9 +25,17 @@ type scriptedReportGen struct {
 	out    report.Outcome
 	err    error
 	events []report.StreamEvent
+	delay  time.Duration
 }
 
-func (g *scriptedReportGen) GenerateUserDate(_ context.Context, _ int64, _ time.Time, opts report.Options) (report.Outcome, error) {
+func (g *scriptedReportGen) GenerateUserDate(ctx context.Context, _ int64, _ time.Time, opts report.Options) (report.Outcome, error) {
+	if g.delay > 0 {
+		select {
+		case <-time.After(g.delay):
+		case <-ctx.Done():
+			return report.Outcome{}, ctx.Err()
+		}
+	}
 	for _, ev := range g.events {
 		if opts.OnEvent != nil {
 			opts.OnEvent(ev)
@@ -338,6 +346,133 @@ func TestReportGenerateFormAIStatusMessages(t *testing.T) {
 		if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), tc.want) {
 			t.Fatalf("code %d: status=%d body=%s", tc.code, resp.Code, resp.Body.String())
 		}
+	}
+}
+
+func TestReportStreamHeartbeat(t *testing.T) {
+	gen := &scriptedReportGen{
+		delay: 1600 * time.Millisecond,
+		out:   report.Outcome{Status: store.ReportStatusSuccess},
+	}
+	tc := newAuthedTestClientWithOptions(t, func(o *Options) { o.ReportGen = gen })
+	tc.srv.heartbeatInterval = 500 * time.Millisecond
+	resp := streamRequest(t, tc, "/reports/today/generate")
+	events := parseNDJSON(t, resp.Body.Bytes())
+	pings := 0
+	sawElapsed := false
+	for _, ev := range events {
+		if ev.Type == "ping" {
+			pings++
+			if ev.ElapsedS >= 1 {
+				sawElapsed = true
+			}
+		}
+	}
+	if pings < 2 || !sawElapsed {
+		t.Fatalf("pings=%d sawElapsed=%v events=%+v", pings, sawElapsed, events)
+	}
+	if last := events[len(events)-1]; last.Type != "done" {
+		t.Fatalf("heartbeat must stop before done: %+v", last)
+	}
+	if !resp.Flushed {
+		t.Fatal("heartbeat writes must flush")
+	}
+}
+
+func TestReportStaleRunningShowsRegenerate(t *testing.T) {
+	tc := newAuthedTestClientWithReportGen(t)
+	now := time.Now().UTC()
+	claimed, err := tc.store.ClaimReport(context.Background(), store.ClaimParams{
+		UserID: tc.user.ID, ReportDate: "2020-01-02",
+		Now: now.Add(-10 * time.Minute), StaleAfter: 5 * time.Minute,
+		Trigger: store.ReportTriggerScheduled,
+	})
+	if err != nil || !claimed {
+		t.Fatalf("claim=%v err=%v", claimed, err)
+	}
+	body := tc.get("/reports/2020-01-02").Body.String()
+	for _, want := range []string{"上次生成已中断，可重新生成。", "重新生成报告"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %q: %s", want, body)
+		}
+	}
+}
+
+func TestReportFreshRunningHasNoRegenerate(t *testing.T) {
+	tc := newAuthedTestClientWithReportGen(t)
+	claimed, err := tc.store.ClaimReport(context.Background(), store.ClaimParams{
+		UserID: tc.user.ID, ReportDate: "2020-01-02",
+		Now: time.Now().UTC(), StaleAfter: 5 * time.Minute,
+		Trigger: store.ReportTriggerScheduled,
+	})
+	if err != nil || !claimed {
+		t.Fatalf("claim=%v err=%v", claimed, err)
+	}
+	body := tc.get("/reports/2020-01-02").Body.String()
+	if !strings.Contains(body, "正在生成…") {
+		t.Fatalf("missing running status: %s", body)
+	}
+	if strings.Contains(body, "重新生成报告") {
+		t.Fatalf("fresh running row must not offer regeneration: %s", body)
+	}
+}
+
+// blockingStreamAI blocks until the caller's context is canceled.
+type blockingStreamAI struct {
+	started chan struct{}
+}
+
+func (b *blockingStreamAI) Complete(context.Context, string, string) (string, error) {
+	return "", errors.New("unexpected non-streaming call")
+}
+
+func (b *blockingStreamAI) CompleteStream(ctx context.Context, _, _ string, _ func(string) error) error {
+	select {
+	case b.started <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestGenerateCanceledReleasesClaimForUI(t *testing.T) {
+	ai := &blockingStreamAI{started: make(chan struct{}, 1)}
+	var gen *report.Generator
+	tc := newAuthedTestClientWithOptions(t, func(o *Options) {
+		gen = report.NewGenerator(o.Store, ai, time.UTC, time.Now)
+		o.ReportGen = gen
+	})
+	seedTodayAnswers(t, tc, 12)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		_, _ = gen.GenerateUserDate(ctx, tc.user.ID, time.Now().In(time.UTC), report.Options{
+			Trigger: report.TriggerManual, Cutoff: time.Now(), OnEvent: func(report.StreamEvent) {},
+		})
+		close(done)
+	}()
+	<-ai.started
+	cancel()
+	<-done
+	r, err := tc.store.ReportByUserDate(context.Background(), tc.user.ID, todayUTC())
+	if err != nil || r.Status != store.ReportStatusCanceled || r.ClaimedAt != nil {
+		t.Fatalf("claim not released: %+v err=%v", r, err)
+	}
+	body := tc.get("/reports/today").Body.String()
+	for _, want := range []string{"分析失败了，请重新生成报告。", "重新生成报告"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %q: %s", want, body)
+		}
+	}
+}
+
+func TestReportPingIgnoredByJS(t *testing.T) {
+	js, err := os.ReadFile("../../web/static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(js), "case 'ping'") {
+		t.Fatal("app.js should ignore heartbeat ping events")
 	}
 }
 
