@@ -29,6 +29,20 @@ func TestSystemPromptPinsCriticalRules(t *testing.T) {
 	}
 }
 
+func TestSystemPromptIncludesOutputSchema(t *testing.T) {
+	for _, want := range []string{
+		`"schema_version"`, `"report_date"`, `"score"`, `"newly_learned_count"`,
+		`"comment"`, `"next_step"`, `"recommendations"`, `"notebook_id"`, `"word_id"`, `"reason"`,
+		"字段名必须完全一致，不得增加、删除、改名",
+		"不得使用近义字段",
+		"顶层必须包含全部 7 个键",
+	} {
+		if !strings.Contains(SystemPrompt, want) {
+			t.Errorf("SystemPrompt is missing output schema item %q", want)
+		}
+	}
+}
+
 func TestUserPromptIsInputJSON(t *testing.T) {
 	in := BuildInput(store.ReportData{
 		Date:   "2026-12-11",

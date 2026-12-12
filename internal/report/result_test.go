@@ -2,6 +2,7 @@ package report
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -123,6 +124,94 @@ func TestParseResultCountRules(t *testing.T) {
 	}
 }
 
+func TestParseResultNormalizesModelDrift(t *testing.T) {
+	in := Input{
+		ReportDate:     "2026-12-11",
+		DailyStats:     DailyStats{DistinctWordCount: 18},
+		CandidateWords: []CandidateWord{{NotebookID: 7, WordID: 200, Word: "apple0"}},
+	}
+	raw := []byte(`{
+		"score": 55,
+		"new_words_learned": 0,
+		"comment": "今天你练了18个不同单词……",
+		"next_suggestion": "下一次先复习 pear6、lemon12……",
+		"extra": 1,
+		"recommendations": [
+			{"notebook_id": 7, "notebook_name": "Unit 3", "word_id": 200, "word": "apple0", "reason": "再练一次会更牢。", "unknown": true}
+		]
+	}`)
+	r, err := ParseResult(raw, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.SchemaVersion != SchemaVersion || r.ReportDate != "2026-12-11" || r.Score != 55 ||
+		r.NewlyLearnedCount != 0 || r.Comment != "今天你练了18个不同单词……" ||
+		r.NextStep != "下一次先复习 pear6、lemon12……" ||
+		len(r.Recommendations) != 1 || r.Recommendations[0].NotebookID != 7 ||
+		r.Recommendations[0].WordID != 200 {
+		t.Fatalf("result=%+v", r)
+	}
+}
+
+func TestParseResultNormalizesAliasVariants(t *testing.T) {
+	in := Input{
+		ReportDate:     "2026-12-11",
+		DailyStats:     DailyStats{DistinctWordCount: 18},
+		CandidateWords: []CandidateWord{{NotebookID: 7, WordID: 200, Word: "apple0"}},
+	}
+	raw := []byte(`{"schema_version":1,"report_date":"2026-12-11","score":60,` +
+		`"new_learning_count":2,"comment":"评语","next_step_advice":"建议",` +
+		`"recommendations":[{"notebook_id":7,"word_id":200,"reason":"理由"}]}`)
+	r, err := ParseResult(raw, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.NewlyLearnedCount != 2 || r.NextStep != "建议" {
+		t.Fatalf("result=%+v", r)
+	}
+}
+
+func recommendationsJSON(n int) []byte {
+	var b strings.Builder
+	b.WriteString(`{"score":55,"new_words_learned":0,"comment":"评语","next_suggestion":"建议","recommendations":[`)
+	for i := 0; i < n; i++ {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, `{"notebook_id":7,"word_id":%d,"reason":"理由"}`, 100+i)
+	}
+	b.WriteString(`]}`)
+	return []byte(b.String())
+}
+
+func TestParseResultNormalizedBusinessRules(t *testing.T) {
+	var candidates []CandidateWord
+	for i := 0; i < 25; i++ {
+		candidates = append(candidates, CandidateWord{NotebookID: 7, WordID: int64(100 + i), Word: "w"})
+	}
+	in := Input{
+		ReportDate:     "2026-12-11",
+		DailyStats:     DailyStats{DistinctWordCount: 18},
+		CandidateWords: candidates,
+	}
+
+	// Normalization must not accept a recommendation outside the candidate set.
+	wrongNotebook := []byte(`{"score":55,"new_words_learned":0,"comment":"评语",` +
+		`"next_suggestion":"建议",` +
+		`"recommendations":[{"notebook_id":8,"word_id":100,"reason":"理由"}]}`)
+	if _, err := ParseResult(wrongNotebook, in); err == nil {
+		t.Fatal("recommendation outside the candidate set must fail")
+	}
+
+	// 25 candidates require 20-30 recommendations.
+	if _, err := ParseResult(recommendationsJSON(19), in); err == nil {
+		t.Fatal("19 recommendations for 25 candidates must fail")
+	}
+	if _, err := ParseResult(recommendationsJSON(20), in); err != nil {
+		t.Fatalf("20 recommendations should pass: %v", err)
+	}
+}
+
 func TestParseResultRejectsNonStrictJSON(t *testing.T) {
 	in := Input{
 		ReportDate:     "2026-12-11",
@@ -137,7 +226,6 @@ func TestParseResultRejectsNonStrictJSON(t *testing.T) {
 		{"code fence", "```json\n" + raw + "\n```"},
 		{"leading prose", "这是结果：" + raw},
 		{"trailing json", raw + ` {"schema_version":1}`},
-		{"unknown field", `{"schema_version":1,"report_date":"2026-12-11","score":86,"newly_learned_count":4,"comment":"c","next_step":"n","recommendations":[{"notebook_id":7,"word_id":101,"reason":"r"}],"extra":1}`},
 		{"trailing comma", `{"schema_version":1,"report_date":"2026-12-11","score":86,"newly_learned_count":4,"comment":"c","next_step":"n","recommendations":[{"notebook_id":7,"word_id":101,"reason":"r"},],}`},
 		{"invalid utf8", "{\"schema_version\":1,\"report_date\":\"2026-12-11\",\"score\":86,\"newly_learned_count\":4,\"comment\":\"\xff\",\"next_step\":\"n\",\"recommendations\":[{\"notebook_id\":7,\"word_id\":101,\"reason\":\"r\"}]}"},
 	}

@@ -387,13 +387,21 @@ func (e *FieldExtractor) valueTarget(kind rune) (string, int) {
 	}
 	if len(e.stack) == 1 && top.role == roleRoot {
 		switch top.key {
-		case "comment", "next_step":
+		case "comment":
 			if kind == '"' {
-				return top.key, 0
+				return "comment", 0
 			}
-		case "score", "newly_learned_count":
+		case "next_step", "next_suggestion", "next_step_advice":
+			if kind == '"' {
+				return "next_step", 0
+			}
+		case "score":
 			if isNumberStart(kind) {
-				return top.key, 0
+				return "score", 0
+			}
+		case "newly_learned_count", "new_words_learned", "new_learning_count":
+			if isNumberStart(kind) {
+				return "newly_learned_count", 0
 			}
 		}
 		return "", 0
