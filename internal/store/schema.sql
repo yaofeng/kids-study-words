@@ -133,3 +133,27 @@ CREATE TABLE IF NOT EXISTS report_recommendations (
 CREATE INDEX IF NOT EXISTS reports_user_date ON reports(user_id, report_date DESC);
 CREATE INDEX IF NOT EXISTS report_recommendations_report ON report_recommendations(report_id);
 CREATE INDEX IF NOT EXISTS recall_logs_word_time ON recall_logs(word_id, reviewed_at);
+
+CREATE TABLE IF NOT EXISTS report_agent_runs (
+  id              INTEGER PRIMARY KEY,
+  run_id          TEXT NOT NULL UNIQUE,
+  user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  report_date     TEXT NOT NULL,
+  trigger         TEXT NOT NULL,
+  cutoff_at       TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  status          TEXT NOT NULL,
+  model           TEXT NOT NULL DEFAULT '',
+  started_at      TEXT NOT NULL,
+  finished_at     TEXT,
+  trace_json      TEXT NOT NULL DEFAULT '',
+  error_code      TEXT NOT NULL DEFAULT '',
+  result_hash     TEXT NOT NULL DEFAULT '',
+  report_id       INTEGER REFERENCES reports(id) ON DELETE SET NULL,
+  revision        INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (user_id, idempotency_key)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS report_agent_runs_active
+  ON report_agent_runs(user_id, report_date) WHERE status = 'running';
+CREATE INDEX IF NOT EXISTS report_agent_runs_user_date
+  ON report_agent_runs(user_id, report_date, started_at DESC);
