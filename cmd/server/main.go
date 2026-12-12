@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -153,32 +154,31 @@ func newReportGenerator(cfg config.Config, st *store.Store, now func() time.Time
 		cfg.AIRequestTimeout, cfg.AIStreamTotalTimeout)
 }
 
-// Report agent defaults. Task 13 adds config.Config.ReportAgentTimeout
-// (REPORT_AGENT_TIMEOUT) and switches these bounds to that value.
+// Report agent defaults. The run timeout is configurable through
+// REPORT_AGENT_TIMEOUT; a run is considered stale after max(15m, timeout+5m).
 const (
-	reportAgentTimeout       = 10 * time.Minute
 	minReportRunStaleAfter   = 15 * time.Minute
 	reportRunStaleAfterSlack = 5 * time.Minute
 )
 
-// newReportAgent builds the agent-backed report runner used by the page and
-// the run API. It returns nil unless AI is fully configured. Construction never
-// contacts the provider.
+// newReportAgent builds the Coordinator shared by the report page and the
+// nightly scheduler. It returns nil unless AI is fully configured; constructing
+// the ADK loop never contacts the provider.
 func newReportAgent(cfg config.Config, st *store.Store, now func() time.Time) (web.ReportRunner, error) {
 	if cfg.AIBaseURL == "" || cfg.AIAPIKey == "" || cfg.AIModel == "" {
 		return nil, nil
 	}
 	loop, err := adkloop.New(adkloop.Config{
-		BaseURL:  cfg.AIBaseURL,
-		APIKey:   cfg.AIAPIKey,
-		Model:    cfg.AIModel,
-		Location: cfg.Location,
+		BaseURL:     cfg.AIBaseURL,
+		APIKey:      cfg.AIAPIKey,
+		Model:       cfg.AIModel,
+		Location:    cfg.Location,
+		MaxLLMCalls: cfg.ReportAgentMaxLLMCalls,
 	})
 	if err != nil {
 		return nil, err
 	}
-	// TODO(Task 13): replace reportAgentTimeout with cfg.ReportAgentTimeout.
-	timeout := reportAgentTimeout
+	timeout := cfg.ReportAgentTimeout
 	staleAfter := minReportRunStaleAfter
 	if candidate := timeout + reportRunStaleAfterSlack; candidate > staleAfter {
 		staleAfter = candidate
@@ -222,6 +222,15 @@ func serve() error {
 	}
 	defer st.Close()
 
+	// A run left 'running' by a previous process can never finish. Fail it
+	// before the scheduler or the web server can attach to it; a cleanup
+	// failure is logged but must not keep the server down.
+	if n, err := st.MarkInterruptedReportRuns(ctx); err != nil {
+		slog.Error("report runs: mark interrupted at startup", "err", err)
+	} else if n > 0 {
+		slog.Info("report runs: marked interrupted at startup", "count", n)
+	}
+
 	d, err := dict.Open(cfg.DictPath)
 	if err != nil {
 		return fmt.Errorf("dict.db not found at %s; run \"make dict\" or use the Docker image: %w", cfg.DictPath, err)
@@ -233,17 +242,20 @@ func serve() error {
 		exampleAI = client
 	}
 
-	// One generator serves the nightly scheduler until Task 13 switches it to
-	// the Coordinator; the same Coordinator backs the page's run API.
+	// The legacy generator still backs the list page's AI-enabled notice until
+	// Task 14 removes it. The nightly scheduler now uses the same Coordinator
+	// as the page's run API, so both share one run lifecycle.
 	reportGen := newReportGenerator(cfg, st, time.Now)
 	var reportGenIface web.ReportGenerator
 	if reportGen != nil {
 		reportGenIface = reportGen
-		go report.NewScheduler(st, reportGen, cfg.Location, true, time.Now).Run(ctx)
 	}
 	reportAgent, err := newReportAgent(cfg, st, time.Now)
 	if err != nil {
 		return fmt.Errorf("报告 Agent 初始化失败: %w", err)
+	}
+	if reportAgent != nil {
+		go report.NewScheduler(st, reportAgent, cfg.Location, true, time.Now).Run(ctx)
 	}
 
 	app, err := web.New(buildWebOptions(cfg, st, d, version, exampleAI, reportGenIface, reportAgent))

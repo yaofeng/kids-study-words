@@ -26,6 +26,11 @@ type Config struct {
 	AIStreamHeaderTimeout time.Duration
 	AIStreamIdleTimeout   time.Duration
 	AIStreamTotalTimeout  time.Duration
+
+	// Report agent bounds, shared by the nightly scheduled run and manual
+	// runs from the report page.
+	ReportAgentMaxLLMCalls int
+	ReportAgentTimeout     time.Duration
 }
 
 // Default AI timeouts. They are generous because a report is a long JSON
@@ -37,9 +42,16 @@ const (
 	defaultAIStreamTotalTimeout  = 10 * time.Minute
 )
 
+// Default report agent bounds: one run may use at most 24 model calls and
+// 10 minutes.
+const (
+	defaultReportAgentMaxLLMCalls = 24
+	defaultReportAgentTimeout     = 10 * time.Minute
+)
+
 // Load reads configuration through getenv, applying defaults. An invalid TZ,
-// COOKIE_SECURE or AI timeout value is a startup error rather than a silent
-// fallback.
+// COOKIE_SECURE, AI timeout, report agent timeout or report agent call budget
+// is a startup error rather than a silent fallback.
 func Load(getenv func(string) string) (Config, error) {
 	cfg := Config{
 		Port:      valueOr(getenv, "PORT", "8080"),
@@ -61,6 +73,12 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.AIStreamTotalTimeout, err = durationOr(getenv, "AI_STREAM_TOTAL_TIMEOUT", defaultAIStreamTotalTimeout); err != nil {
+		return Config{}, err
+	}
+	if cfg.ReportAgentMaxLLMCalls, err = positiveIntOr(getenv, "REPORT_AGENT_MAX_LLM_CALLS", defaultReportAgentMaxLLMCalls); err != nil {
+		return Config{}, err
+	}
+	if cfg.ReportAgentTimeout, err = durationOr(getenv, "REPORT_AGENT_TIMEOUT", defaultReportAgentTimeout); err != nil {
 		return Config{}, err
 	}
 
@@ -100,4 +118,17 @@ func durationOr(getenv func(string) string, key string, fallback time.Duration) 
 		return 0, fmt.Errorf("invalid %s: %q", key, raw)
 	}
 	return d, nil
+}
+
+// positiveIntOr parses a positive integer, falling back when unset.
+func positiveIntOr(getenv func(string) string, key string, fallback int) (int, error) {
+	raw := getenv(key)
+	if raw == "" {
+		return fallback, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("invalid %s: %q", key, raw)
+	}
+	return n, nil
 }

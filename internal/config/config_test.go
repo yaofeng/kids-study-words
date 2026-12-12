@@ -109,6 +109,53 @@ func TestLoadRejectsBadAITimeout(t *testing.T) {
 	}
 }
 
+func TestLoadReportAgentDefaults(t *testing.T) {
+	cfg, err := Load(func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ReportAgentMaxLLMCalls != 24 {
+		t.Fatalf("ReportAgentMaxLLMCalls = %d, want 24", cfg.ReportAgentMaxLLMCalls)
+	}
+	if cfg.ReportAgentTimeout != 10*time.Minute {
+		t.Fatalf("ReportAgentTimeout = %v, want 10m", cfg.ReportAgentTimeout)
+	}
+}
+
+func TestLoadReportAgentOverrides(t *testing.T) {
+	env := map[string]string{
+		"REPORT_AGENT_MAX_LLM_CALLS": "48",
+		"REPORT_AGENT_TIMEOUT":       "25m",
+	}
+	cfg, err := Load(func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ReportAgentMaxLLMCalls != 48 {
+		t.Fatalf("ReportAgentMaxLLMCalls = %d, want 48", cfg.ReportAgentMaxLLMCalls)
+	}
+	if cfg.ReportAgentTimeout != 25*time.Minute {
+		t.Fatalf("ReportAgentTimeout = %v, want 25m", cfg.ReportAgentTimeout)
+	}
+}
+
+func TestLoadRejectsBadReportAgentConfig(t *testing.T) {
+	cases := map[string]map[string]string{
+		"zero calls":        {"REPORT_AGENT_MAX_LLM_CALLS": "0"},
+		"negative calls":    {"REPORT_AGENT_MAX_LLM_CALLS": "-3"},
+		"non-integer calls": {"REPORT_AGENT_MAX_LLM_CALLS": "many"},
+		"zero timeout":      {"REPORT_AGENT_TIMEOUT": "0s"},
+		"bad timeout":       {"REPORT_AGENT_TIMEOUT": "soon"},
+	}
+	for name, env := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Load(func(k string) string { return env[k] }); err == nil {
+				t.Fatalf("expected error for %v", env)
+			}
+		})
+	}
+}
+
 func TestLoadRejectsBadCookieSecure(t *testing.T) {
 	if _, err := Load(func(k string) string {
 		if k == "COOKIE_SECURE" {
