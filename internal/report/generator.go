@@ -21,23 +21,6 @@ type AI interface {
 	CompleteStream(ctx context.Context, systemPrompt, userPrompt string, onDelta func(string) error) error
 }
 
-// Trigger says who started a generation.
-type Trigger string
-
-const (
-	TriggerScheduled Trigger = "scheduled"
-	TriggerManual    Trigger = "manual"
-)
-
-// MinDistinctWords is the smallest number of distinct answered words that can
-// produce a report.
-const MinDistinctWords = 10
-
-var (
-	ErrAIDisabled = errors.New("report: AI is not configured")
-	ErrNotDue     = errors.New("report: report day cutoff has not passed")
-)
-
 // Options controls one GenerateUserDate call.
 type Options struct {
 	Trigger Trigger
