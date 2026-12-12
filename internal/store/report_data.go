@@ -92,9 +92,10 @@ type ReportDayTrend struct {
 }
 
 // LoadReportData assembles the report-day snapshot ending at cutoff. The
-// window is [local day start, cutoff]; cutoff may be 23:00 (scheduled) or the
+// window is [local day start, cutoff); cutoff may be 23:00 (scheduled) or the
 // click time (manual). Proficiency, review counts and last-review times are
-// reconstructed as of cutoff, so answers after it never leak into the report.
+// reconstructed as of cutoff, so answers at or after it never leak into the
+// report.
 func (s *Store) LoadReportData(ctx context.Context, userID int64, reportDate time.Time, cutoff time.Time, loc *time.Location) (ReportData, error) {
 	if loc == nil {
 		loc = time.Local
@@ -258,8 +259,9 @@ func (s *Store) LoadReportData(ctx context.Context, userID int64, reportDate tim
 	return data, nil
 }
 
-// HasRecallLogsBetween reports whether the user answered inside (after, until].
-// It is false when the window is empty or inverted.
+// HasRecallLogsBetween reports whether the user answered inside the half-open
+// window [after, until). A log exactly at after counts; a log exactly at until
+// does not. It is false when the window is empty or inverted.
 func (s *Store) HasRecallLogsBetween(ctx context.Context, userID int64, after, until time.Time) (bool, error) {
 	if !after.Before(until) {
 		return false, nil
@@ -267,17 +269,18 @@ func (s *Store) HasRecallLogsBetween(ctx context.Context, userID int64, after, u
 	var exists int
 	if err := s.db.QueryRowContext(ctx, `
 		SELECT EXISTS(SELECT 1 FROM recall_logs
-			WHERE user_id = ? AND reviewed_at > ? AND reviewed_at <= ?)`,
+			WHERE user_id = ? AND reviewed_at >= ? AND reviewed_at < ?)`,
 		userID, formatTime(after), formatTime(until)).Scan(&exists); err != nil {
 		return false, fmt.Errorf("check recall logs between: %w", err)
 	}
 	return exists == 1, nil
 }
 
+// recallLogsBetween returns the user's logs in the half-open window [from, to).
 func (s *Store) recallLogsBetween(ctx context.Context, userID int64, from, to time.Time) ([]RecallLog, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+recallLogColumns+`
 		FROM recall_logs
-		WHERE user_id = ? AND reviewed_at >= ? AND reviewed_at <= ?
+		WHERE user_id = ? AND reviewed_at >= ? AND reviewed_at < ?
 		ORDER BY reviewed_at ASC, id ASC`,
 		userID, formatTime(from), formatTime(to))
 	if err != nil {
@@ -296,10 +299,13 @@ func (s *Store) recallLogsBetween(ctx context.Context, userID int64, from, to ti
 	return out, rows.Err()
 }
 
+// recallLogsAfter returns the user's logs at or after the cutoff instant. A log
+// exactly at cutoff is post-cutoff: report windows are strictly half-open, so
+// it is not part of the state at cutoff.
 func (s *Store) recallLogsAfter(ctx context.Context, userID int64, after time.Time) ([]RecallLog, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+recallLogColumns+`
 		FROM recall_logs
-		WHERE user_id = ? AND reviewed_at > ?
+		WHERE user_id = ? AND reviewed_at >= ?
 		ORDER BY reviewed_at ASC, id ASC`,
 		userID, formatTime(after))
 	if err != nil {
@@ -359,6 +365,127 @@ func (s *Store) reportWords(ctx context.Context, notebookID int64, cutoff time.T
 			return nil, err
 		}
 		out = append(out, w)
+	}
+	return out, rows.Err()
+}
+
+// ListWordsAtCutoff returns the notebook's words added strictly before cutoff,
+// ordered like ListWords' "added" sort (added_at DESC, id DESC). Proficiency,
+// review count and last-review time are rebuilt at cutoff from each word's
+// complete answer history: the last answer strictly before cutoff wins; when
+// only later answers exist the earliest of them is inverted; words with no
+// answers at all keep their current row (imports may carry progress).
+func (s *Store) ListWordsAtCutoff(ctx context.Context, notebookID int64, cutoff time.Time) ([]Word, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT `+wordColumns+`
+		FROM words
+		WHERE notebook_id = ? AND added_at < ?
+		ORDER BY added_at DESC, id DESC`, notebookID, formatTime(cutoff))
+	if err != nil {
+		return nil, fmt.Errorf("list words at cutoff: %w", err)
+	}
+	words := make([]Word, 0)
+	for rows.Next() {
+		w, err := scanWord(rows)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		words = append(words, w)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	// The store uses a single connection; close the word rows before issuing
+	// the log queries.
+	rows.Close()
+	if len(words) == 0 {
+		return words, nil
+	}
+
+	preLast, err := s.lastRecallLogsBeforeCutoff(ctx, notebookID, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	postFirst, err := s.firstRecallLogsFromCutoff(ctx, notebookID, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	for i := range words {
+		state := cutoffState(reportWordRow{
+			ID:             words[i].ID,
+			Proficiency:    words[i].Proficiency,
+			ReviewCount:    words[i].ReviewCount,
+			LastReviewedAt: words[i].LastReviewedAt,
+		}, preLast, postFirst)
+		words[i].Proficiency = state.proficiency
+		words[i].ReviewCount = state.reviewCount
+		words[i].LastReviewedAt = state.lastReviewedAt
+	}
+	return words, nil
+}
+
+// lastRecallLogsBeforeCutoff returns each word's last answer strictly before
+// cutoff. It reads the notebook's full history, so a word answered long before
+// the report window still gets its cutoff state instead of its current row.
+// Logs are joined through the notebook's owner, so another user's logs can
+// never contribute.
+func (s *Store) lastRecallLogsBeforeCutoff(ctx context.Context, notebookID int64, cutoff time.Time) (map[int64]RecallLog, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+recallLogColumns+`
+		FROM (
+			SELECT l.id, l.user_id, l.notebook_id, l.notebook_name, l.word_id, l.word,
+			       l.known, l.proficiency_after, l.review_count, l.reviewed_at,
+			       ROW_NUMBER() OVER (
+			           PARTITION BY l.word_id
+			           ORDER BY l.reviewed_at DESC, l.id DESC
+			       ) AS rn
+			FROM recall_logs l
+			JOIN words w ON w.id = l.word_id
+			JOIN notebooks n ON n.id = w.notebook_id AND n.user_id = l.user_id
+			WHERE w.notebook_id = ? AND l.reviewed_at < ?
+		) AS ranked
+		WHERE rn = 1`, notebookID, formatTime(cutoff))
+	return scanRecallLogsByWord(rows, err)
+}
+
+// firstRecallLogsFromCutoff returns each word's earliest answer at or after
+// cutoff. A log exactly at cutoff is post-cutoff under the strictly half-open
+// report windows and is inverted to recover the state at cutoff.
+func (s *Store) firstRecallLogsFromCutoff(ctx context.Context, notebookID int64, cutoff time.Time) (map[int64]RecallLog, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+recallLogColumns+`
+		FROM (
+			SELECT l.id, l.user_id, l.notebook_id, l.notebook_name, l.word_id, l.word,
+			       l.known, l.proficiency_after, l.review_count, l.reviewed_at,
+			       ROW_NUMBER() OVER (
+			           PARTITION BY l.word_id
+			           ORDER BY l.reviewed_at ASC, l.id ASC
+			       ) AS rn
+			FROM recall_logs l
+			JOIN words w ON w.id = l.word_id
+			JOIN notebooks n ON n.id = w.notebook_id AND n.user_id = l.user_id
+			WHERE w.notebook_id = ? AND l.reviewed_at >= ?
+		) AS ranked
+		WHERE rn = 1`, notebookID, formatTime(cutoff))
+	return scanRecallLogsByWord(rows, err)
+}
+
+// scanRecallLogsByWord collects one log per word, keyed by word ID.
+func scanRecallLogsByWord(rows *sql.Rows, err error) (map[int64]RecallLog, error) {
+	if err != nil {
+		return nil, fmt.Errorf("load words at cutoff logs: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[int64]RecallLog)
+	for rows.Next() {
+		l, err := scanRecallLog(rows)
+		if err != nil {
+			return nil, err
+		}
+		if l.WordID != nil {
+			out[*l.WordID] = l
+		}
 	}
 	return out, rows.Err()
 }
