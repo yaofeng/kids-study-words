@@ -207,6 +207,52 @@ func TestReportPageShowsElapsedWait(t *testing.T) {
 	}
 }
 
+func TestReportStreamAIStatusMessages(t *testing.T) {
+	cases := []struct {
+		code int
+		want string
+	}{
+		{404, "AI 接口地址可能缺少 /v1，请检查 AI_BASE_URL。"},
+		{401, "AI key 无效或无权限，请检查 AI_API_KEY。"},
+		{403, "AI key 无效或无权限，请检查 AI_API_KEY。"},
+		{429, "AI 服务限流，稍后重试。"},
+	}
+	for _, tc := range cases {
+		gen := &scriptedReportGen{out: report.Outcome{
+			Status: store.ReportStatusModelError, AIStatusCode: tc.code,
+		}}
+		client := newAuthedTestClientWithOptions(t, func(o *Options) { o.ReportGen = gen })
+		resp := streamRequest(t, client, "/reports/today/generate")
+		events := parseNDJSON(t, resp.Body.Bytes())
+		last := events[len(events)-1]
+		if last.Type != "error" || last.Message != tc.want {
+			t.Fatalf("code %d: event=%+v want message %q", tc.code, last, tc.want)
+		}
+	}
+}
+
+func TestReportGenerateFormAIStatusMessages(t *testing.T) {
+	cases := []struct {
+		code int
+		want string
+	}{
+		{404, "AI 接口地址可能缺少 /v1，请检查 AI_BASE_URL。"},
+		{401, "AI key 无效或无权限，请检查 AI_API_KEY。"},
+		{403, "AI key 无效或无权限，请检查 AI_API_KEY。"},
+		{429, "AI 服务限流，稍后重试。"},
+	}
+	for _, tc := range cases {
+		gen := &scriptedReportGen{out: report.Outcome{
+			Status: store.ReportStatusModelError, AIStatusCode: tc.code,
+		}}
+		client := newAuthedTestClientWithOptions(t, func(o *Options) { o.ReportGen = gen })
+		resp := client.postForm("/reports/today/generate", url.Values{})
+		if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), tc.want) {
+			t.Fatalf("code %d: status=%d body=%s", tc.code, resp.Code, resp.Body.String())
+		}
+	}
+}
+
 func TestReportStreamZeroValuesKeepValue(t *testing.T) {
 	gen := &scriptedReportGen{
 		events: []report.StreamEvent{

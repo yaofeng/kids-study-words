@@ -53,6 +53,10 @@ type Outcome struct {
 	RequiredWords int
 	ReportDate    string
 	Revision      int
+	// AIStatusCode is the upstream HTTP status when the failure was a model
+	// request error. It is used for server-side handling; pages show friendly
+	// text without the raw code.
+	AIStatusCode int
 }
 
 // StatusCanceled means the caller went away (for example the browser closed
@@ -313,14 +317,19 @@ func (g *Generator) GenerateUserDate(ctx context.Context, userID int64, date tim
 // total timeouts apart from docker logs. Prompts, headers, and credentials are
 // never logged.
 func (g *Generator) logAIFailure(op, stage string, elapsed time.Duration, bytes, attempt int, err error) {
-	slog.Error("report: AI request failed",
+	attrs := []any{
 		"op", op,
 		"stage", stage,
 		"elapsed_ms", elapsed.Milliseconds(),
 		"bytes", bytes,
 		"attempt", attempt,
 		"err", err,
-	)
+	}
+	var statusErr *ai.StatusError
+	if errors.As(err, &statusErr) {
+		attrs = append(attrs, "status_code", statusErr.Code)
+	}
+	slog.Error("report: AI request failed", attrs...)
 }
 
 // streamFailureStage classifies a streaming failure: an idle watchdog error,
@@ -454,7 +463,14 @@ func (g *Generator) recordError(ctx context.Context, userID int64, dateStr strin
 		(errors.As(cause, &netErr) && netErr.Timeout()) {
 		status = store.ReportStatusTimeout
 	}
-	return g.recordFailure(ctx, userID, dateStr, cutoff, trigger, status, cause)
+	out, err := g.recordFailure(ctx, userID, dateStr, cutoff, trigger, status, cause)
+	if err == nil {
+		var statusErr *ai.StatusError
+		if errors.As(cause, &statusErr) {
+			out.AIStatusCode = statusErr.Code
+		}
+	}
+	return out, err
 }
 
 func (g *Generator) recordFailure(ctx context.Context, userID int64, dateStr string, cutoff time.Time,

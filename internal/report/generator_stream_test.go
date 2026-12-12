@@ -210,6 +210,35 @@ func splitRunes(s string) []string {
 	return out
 }
 
+func TestGenerateStreamStatusErrorLogsCode(t *testing.T) {
+	for _, code := range []int{404, 401, 429} {
+		logs := captureReportLogs(t)
+		st := newGenStore(t)
+		u, _, _, loc := seedReportUser(t, st, 12)
+		now := time.Date(2026, 12, 11, 20, 0, 0, 0, loc)
+		fake := failingStreamAI{err: &ai.StatusError{Code: code}}
+		gen := NewGenerator(st, fake, loc, func() time.Time { return now })
+		gen.retryDelay = time.Millisecond
+		out, err := gen.GenerateUserDate(context.Background(), u.ID, reportDate(loc), Options{
+			Trigger: TriggerManual, Cutoff: now, OnEvent: func(StreamEvent) {},
+		})
+		if err != nil || out.Status != store.ReportStatusModelError || out.AIStatusCode != code {
+			t.Fatalf("code %d: out=%+v err=%v", code, out, err)
+		}
+		fields := lastLogFields(t, logs)
+		if fields["status_code"] != float64(code) {
+			t.Fatalf("code %d: log fields=%v", code, fields)
+		}
+		wantAttempt := float64(1)
+		if code == 429 {
+			wantAttempt = 2
+		}
+		if fields["attempt"] != wantAttempt {
+			t.Fatalf("code %d: attempt=%v", code, fields["attempt"])
+		}
+	}
+}
+
 func TestGenerateStreamEmitsFieldEvents(t *testing.T) {
 	st := newGenStore(t)
 	u, _, _, loc := seedReportUser(t, st, 12)
