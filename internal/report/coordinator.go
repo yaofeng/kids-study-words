@@ -437,7 +437,7 @@ func classifyRunOutcome(saved *WriteReportResult, runErr error) (status, errorCo
 	case errors.Is(runErr, context.DeadlineExceeded):
 		return store.RunStatusFailed, "timeout", store.ReportStatusTimeout, "timeout", "分析超时"
 	case errors.Is(runErr, store.ErrReportStale), errors.Is(runErr, errWriteStale):
-		return store.RunStatusSkipped, "stale_cutoff", "", "stale_cutoff", "已有更新的报告，本次结果未写入"
+		return staleRunOutcome()
 	case runErr != nil:
 		return store.RunStatusFailed, "agent_error", store.ReportStatusModelError,
 			"agent_error", "生成失败，请重新生成"
@@ -447,10 +447,43 @@ func classifyRunOutcome(saved *WriteReportResult, runErr error) (status, errorCo
 	}
 }
 
+// staleRunOutcome is the terminal classification of a run whose result lost to
+// a strictly newer report. Both the explicit tool-error path and the
+// finish-time store check share it.
+func staleRunOutcome() (status, errorCode, failureStatus, eventCode, message string) {
+	return store.RunStatusSkipped, "stale_cutoff", "", "stale_cutoff", "已有更新的报告，本次结果未写入"
+}
+
+// supersededByNewerReport reports whether the date's stored report has a
+// strictly newer cutoff than this run, the same predicate the write
+// transaction uses to reject a stale result. A read failure is logged and
+// treated as not stale, so the run keeps its generic failure state.
+func (c *Coordinator) supersededByNewerReport(rc RunContext) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), finalizeTimeout)
+	defer cancel()
+	existing, err := c.store.ReportByUserDate(ctx, rc.UserID, rc.ReportDate)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			slog.Error("report coordinator: read report for stale check", "run_id", rc.RunID, "err", err)
+		}
+		return false
+	}
+	return existing.CutoffAt != nil && existing.CutoffAt.After(rc.CutoffAt)
+}
+
 // finish persists the terminal state and the ordered trace, then removes the
 // Hub entry. Every write uses a fresh 5s background context.
 func (c *Coordinator) finish(rc RunContext, saved *WriteReportResult, runErr error) {
 	status, errorCode, failureStatus, eventCode, message := classifyRunOutcome(saved, runErr)
+	if saved == nil && runErr == nil && c.supersededByNewerReport(rc) {
+		// The shipped ADK adapter returns a tool error to the model as a
+		// function response instead of terminating the run. A model that gives
+		// up after errWriteStale therefore ends the loop without an error, and
+		// the stored report is the only evidence that this run lost the cutoff
+		// race. Explicit terminal causes (timeout, cancel, budget) keep their
+		// own state.
+		status, errorCode, failureStatus, eventCode, message = staleRunOutcome()
+	}
 
 	if saved != nil {
 		done := Event{Type: EventDone, RunID: rc.RunID, Status: status, Revision: saved.Revision}

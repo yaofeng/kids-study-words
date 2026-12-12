@@ -235,6 +235,60 @@ func TestStartUnchangedWhenNoNewAnswersSinceEarlierCutoff(t *testing.T) {
 	}
 }
 
+func TestStartRerunsWhenNewAnswersAfterCutoff(t *testing.T) {
+	st := newCoordinatorStore(t)
+	u, nb, words, loc := seedCoordinatorUser(t, st, 12)
+	earlier := time.Date(2026, 12, 11, 20, 0, 0, 0, loc)
+	seedCoordinatorSuccess(t, st, u.ID, earlier, "20 点的报告")
+	// A recall answer inside [existing.CutoffAt, cutoff) is new evidence even
+	// without Force.
+	if _, _, err := st.AnswerWord(context.Background(), nb.ID, words[0].ID, true,
+		time.Date(2026, 12, 11, 22, 0, 0, 0, loc)); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 11, 23, 0, 0, 0, loc)
+	loop := &coordinatorFakeLoop{run: func(ctx context.Context, rc RunContext, tb *Toolbox,
+		yield func(LoopEvent, error) bool) error {
+		_, err := writeCoordinatorReport(ctx, tb)
+		return err
+	}}
+	coord := newCoordinatorForTest(st, loop, loc, func() time.Time { return now }, CoordinatorOptions{})
+
+	res, err := coord.Start(context.Background(), StartParams{
+		UserID: u.ID, Date: coordDate, Trigger: TriggerScheduled, Now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Unchanged || res.Reused || res.RunID == "" {
+		t.Fatalf("result = %+v, want a fresh run after an answer inside the window", res)
+	}
+	events := drainCoordinatorRun(t, coord, u.ID, res.RunID)
+	if loop.callCount() != 1 {
+		t.Fatalf("agent loop calls = %d, want exactly 1", loop.callCount())
+	}
+	if findCoordinatorEvent(events, EventDone) < 0 {
+		t.Fatalf("rerun published no done event: %+v", events)
+	}
+
+	ctx := context.Background()
+	run, err := st.ReportRunByRunID(ctx, u.ID, res.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != store.RunStatusSuccess {
+		t.Fatalf("run = %+v, want success", run)
+	}
+	rep, err := st.ReportByUserDate(ctx, u.ID, coordDate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Status != store.ReportStatusSuccess || rep.Revision != 2 ||
+		rep.CutoffAt == nil || !rep.CutoffAt.Equal(now) {
+		t.Fatalf("report = %+v, want a second revision at the 23:00 cutoff", rep)
+	}
+}
+
 func TestStartForceRerunsWithoutNewAnswers(t *testing.T) {
 	st := newCoordinatorStore(t)
 	u, _, _, loc := seedCoordinatorUser(t, st, 12)
@@ -319,6 +373,71 @@ func TestStaleWriteMarksRunSkipped(t *testing.T) {
 	}
 	if findCoordinatorEvent(events, EventDone) >= 0 {
 		t.Fatal("stale run published done")
+	}
+	if loop.callCount() != 1 {
+		t.Fatalf("agent loop calls = %d, want 1", loop.callCount())
+	}
+}
+
+// TestStaleWriteMarksRunSkippedWhenLoopIgnoresError mimics the shipped ADK
+// adapter: a tool error becomes a function response for the model instead of
+// terminating the run, so a model that gives up after errWriteStale ends the
+// loop with a nil error. The Coordinator must still classify the run as
+// skipped/stale_cutoff from the stored report, not failed/agent_error.
+func TestStaleWriteMarksRunSkippedWhenLoopIgnoresError(t *testing.T) {
+	st := newCoordinatorStore(t)
+	u, _, _, loc := seedCoordinatorUser(t, st, 12)
+	newer := time.Date(2026, 12, 11, 23, 0, 0, 0, loc)
+	seedCoordinatorSuccess(t, st, u.ID, newer, "已有报告")
+	now := time.Date(2026, 12, 11, 22, 0, 0, 0, loc)
+	loop := &coordinatorFakeLoop{run: func(ctx context.Context, rc RunContext, tb *Toolbox,
+		yield func(LoopEvent, error) bool) error {
+		if _, err := writeCoordinatorReport(ctx, tb); !errors.Is(err, errWriteStale) {
+			t.Errorf("WriteReport error = %v, want errWriteStale", err)
+		}
+		return nil
+	}}
+	coord := newCoordinatorForTest(st, loop, loc, func() time.Time { return now }, CoordinatorOptions{})
+
+	res, err := coord.Start(context.Background(), StartParams{
+		UserID: u.ID, Date: coordDate, Trigger: TriggerManual, Force: true, Now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := drainCoordinatorRun(t, coord, u.ID, res.RunID)
+
+	ctx := context.Background()
+	run, err := st.ReportRunByRunID(ctx, u.ID, res.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != store.RunStatusSkipped || run.ErrorCode != "stale_cutoff" {
+		t.Fatalf("run = %+v, want skipped/stale_cutoff", run)
+	}
+	if run.ReportID != nil {
+		t.Fatalf("stale run recorded a report id: %+v", run)
+	}
+	rep, err := st.ReportByUserDate(ctx, u.ID, coordDate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Status != store.ReportStatusSuccess || rep.Comment != "已有报告" ||
+		rep.Revision != 1 || rep.CutoffAt == nil || !rep.CutoffAt.Equal(newer) {
+		t.Fatalf("existing success report changed: %+v", rep)
+	}
+	if rep.ClaimedAt != nil {
+		t.Fatalf("stale write left the claim set: %+v", rep.ClaimedAt)
+	}
+	errAt := findCoordinatorEvent(events, EventError)
+	if errAt < 0 || events[errAt].Code != "stale_cutoff" {
+		t.Fatalf("events = %+v, want an error with code stale_cutoff", events)
+	}
+	if findCoordinatorEvent(events, EventDone) >= 0 {
+		t.Fatal("stale run published done")
+	}
+	if findCoordinatorEvent(events, EventReportSaved) >= 0 {
+		t.Fatal("stale run published report_saved")
 	}
 	if loop.callCount() != 1 {
 		t.Fatalf("agent loop calls = %d, want 1", loop.callCount())
