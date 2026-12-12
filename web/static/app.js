@@ -375,6 +375,13 @@ function startReportStream(url, force) {
         if (item) item.reason.textContent += ev.text;
         break;
       }
+      case 'ping': {
+        const el = document.getElementById('report-live-elapsed');
+        if (el && !el.hidden && typeof ev.elapsed_s === 'number') {
+          el.textContent = '已等待 ' + ev.elapsed_s + ' 秒';
+        }
+        break;
+      }
       case 'notice':
         if (status) status.textContent = ev.message;
         break;

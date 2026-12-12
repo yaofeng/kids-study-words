@@ -269,6 +269,69 @@ func TestSaveReportFailureCreatesFailedRow(t *testing.T) {
 	}
 }
 
+func TestReleaseReportClaim(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	u, nb, err := st.CreateFirstUser(ctx, "parent", "hash", "默认生词本")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 11, 21, 0, 0, 0, time.UTC)
+
+	// No row: releasing is a no-op.
+	if err := st.ReleaseReportClaim(ctx, u.ID, "2026-12-11", now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ReportByUserDate(ctx, u.ID, "2026-12-11"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("release must not create a row: %v", err)
+	}
+
+	// A running claim becomes a retryable canceled row with no lease.
+	if claimed, err := st.ClaimReport(ctx, ClaimParams{
+		UserID: u.ID, ReportDate: "2026-12-11", Now: now.Add(-time.Minute),
+		StaleAfter: 5 * time.Minute, Trigger: ReportTriggerManual,
+	}); err != nil || !claimed {
+		t.Fatalf("claim=%v err=%v", claimed, err)
+	}
+	if err := st.ReleaseReportClaim(ctx, u.ID, "2026-12-11", now); err != nil {
+		t.Fatal(err)
+	}
+	r, err := st.ReportByUserDate(ctx, u.ID, "2026-12-11")
+	if err != nil || r.Status != ReportStatusCanceled || r.ClaimedAt != nil ||
+		r.LastAttemptStatus != ReportStatusCanceled {
+		t.Fatalf("released row=%+v err=%v", r, err)
+	}
+
+	// A successful report keeps its content and only loses the lease.
+	w, err := st.AddWord(ctx, nb.ID, Word{Word: "apple"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cutoff := time.Date(2026, 12, 11, 20, 0, 0, 0, time.UTC)
+	if err := st.SaveReport(ctx, SaveReportParams{
+		UserID: u.ID, ReportDate: "2026-12-11", Score: 86, NewlyLearnedCount: 1,
+		Comment: "评语", NextStep: "建议", Payload: []byte(`{}`), Model: "m",
+		CutoffAt: cutoff, Trigger: ReportTriggerManual, GeneratedAt: cutoff,
+		Recommendations: []ReportRecommendationWrite{{NotebookID: nb.ID, WordID: w.ID, Reason: "理由", Position: 0}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := st.ClaimReport(ctx, ClaimParams{
+		UserID: u.ID, ReportDate: "2026-12-11", Now: now,
+		StaleAfter: 5 * time.Minute, Trigger: ReportTriggerManual,
+	}); err != nil || !claimed {
+		t.Fatalf("success claim=%v err=%v", claimed, err)
+	}
+	if err := st.ReleaseReportClaim(ctx, u.ID, "2026-12-11", now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	r, err = st.ReportByUserDate(ctx, u.ID, "2026-12-11")
+	if err != nil || r.Status != ReportStatusSuccess || r.Score == nil || *r.Score != 86 ||
+		r.Revision != 1 || r.ClaimedAt != nil || r.Comment != "评语" {
+		t.Fatalf("successful report changed: %+v err=%v", r, err)
+	}
+}
+
 func TestSaveReportRejectsForeignWord(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()

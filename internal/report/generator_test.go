@@ -372,7 +372,7 @@ func TestGenerateNotDue(t *testing.T) {
 	}
 }
 
-func TestGenerateContextCanceledDoesNotRecordFailure(t *testing.T) {
+func TestGenerateContextCanceledReleasesClaim(t *testing.T) {
 	st := newGenStore(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -398,11 +398,11 @@ func TestGenerateContextCanceledDoesNotRecordFailure(t *testing.T) {
 		t.Fatalf("outcome=%+v, want canceled", out)
 	}
 	r, err := st.ReportByUserDate(context.Background(), u.ID, "2026-12-11")
-	if err != nil || r.Status != store.ReportStatusRunning {
-		t.Fatalf("report=%+v err=%v", r, err)
+	if err != nil || r.Status != store.ReportStatusCanceled {
+		t.Fatalf("canceled claim should be released as canceled: %+v err=%v", r, err)
 	}
-	if r.LastAttemptStatus != "" || r.LastError != "" {
-		t.Fatalf("canceled generation wrote a failure: %+v", r)
+	if r.ClaimedAt != nil || r.LastAttemptStatus != store.ReportStatusCanceled || r.LastError != "" {
+		t.Fatalf("canceled row fields: %+v", r)
 	}
 }
 
@@ -484,7 +484,7 @@ func TestGenerateCanceledKeepsExistingSuccess(t *testing.T) {
 	}
 	r, err := st.ReportByUserDate(context.Background(), u.ID, "2026-12-11")
 	if err != nil || r.Status != store.ReportStatusSuccess || r.Revision != 1 ||
-		r.Score == nil || *r.Score != 70 {
+		r.Score == nil || *r.Score != 70 || r.ClaimedAt != nil {
 		t.Fatalf("successful report changed: %+v err=%v", r, err)
 	}
 	if r.LastAttemptStatus != store.ReportStatusSuccess || r.LastError != "" {

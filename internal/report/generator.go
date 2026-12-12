@@ -63,6 +63,10 @@ type Outcome struct {
 // the page). It is never persisted as a model failure.
 const StatusCanceled = "canceled"
 
+// ClaimLease is how long a running report claim stays fresh before the UI
+// treats it as an interrupted generation.
+const ClaimLease = 5 * time.Minute
+
 // Generator orchestrates report generation for one user and day.
 type Generator struct {
 	store          *store.Store
@@ -92,7 +96,7 @@ func NewGenerator(st *store.Store, aiClient AI, loc *time.Location, now func() t
 		requestTimeout: 90 * time.Second,
 		streamTimeout:  5 * time.Minute,
 		retryDelay:     2 * time.Second,
-		staleAfter:     5 * time.Minute,
+		staleAfter:     ClaimLease,
 	}
 }
 
@@ -189,6 +193,14 @@ func (g *Generator) GenerateUserDate(ctx context.Context, userID int64, date tim
 	if !claimed {
 		return Outcome{Status: "busy", ReportDate: dateStr}, nil
 	}
+	// If the caller goes away mid-generation, release the lease so the day is
+	// not stuck in "running". The store ignores rows whose lease was already
+	// cleared by a successful or failed write.
+	defer func() {
+		if ctx.Err() != nil {
+			g.releaseClaim(userID, dateStr)
+		}
+	}()
 
 	if insufficient {
 		if err := g.store.SaveReportFailure(ctx, store.FailureParams{
@@ -471,6 +483,17 @@ func (g *Generator) complete(ctx context.Context, system, user string) (string, 
 		}
 	}
 	return raw, err
+}
+
+// releaseClaim clears the lease on a canceled generation using a detached
+// context, because the request context is already canceled at this point.
+func (g *Generator) releaseClaim(userID int64, dateStr string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := g.store.ReleaseReportClaim(ctx, userID, dateStr, g.now().UTC()); err != nil {
+		slog.Error("report: release claim failed",
+			"user_id", userID, "date", dateStr, "err", err)
+	}
 }
 
 // logAICanceled records an externally canceled request (for example the

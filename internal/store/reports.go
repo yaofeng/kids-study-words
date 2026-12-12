@@ -12,6 +12,7 @@ const (
 	ReportStatusRunning       = "running"
 	ReportStatusSuccess       = "success"
 	ReportStatusSkipped       = "skipped_insufficient_answers"
+	ReportStatusCanceled      = "canceled"
 	ReportStatusParseError    = "parse_error"
 	ReportStatusTimeout       = "timeout"
 	ReportStatusModelError    = "model_error"

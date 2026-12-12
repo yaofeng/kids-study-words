@@ -56,6 +56,9 @@ type Server struct {
 	renderer     *renderer
 	mcp          http.Handler
 	handler      http.Handler
+
+	// heartbeatInterval is the stream heartbeat period; tests may shorten it.
+	heartbeatInterval time.Duration
 }
 
 // New builds a Server and its middleware chain.
@@ -83,17 +86,18 @@ func New(opts Options) (*Server, error) {
 	}
 
 	s := &Server{
-		store:        opts.Store,
-		dict:         opts.Dict,
-		ai:           opts.AI,
-		reportGen:    opts.ReportGen,
-		loc:          opts.Location,
-		version:      opts.Version,
-		cookieSecure: opts.CookieSecure,
-		now:          opts.Now,
-		limiter:      auth.NewLoginLimiter(5, time.Minute, opts.Now),
-		recall:       recall.NewManager(),
-		assetVersion: staticVersion(staticFS),
+		store:             opts.Store,
+		dict:              opts.Dict,
+		ai:                opts.AI,
+		reportGen:         opts.ReportGen,
+		loc:               opts.Location,
+		version:           opts.Version,
+		cookieSecure:      opts.CookieSecure,
+		now:               opts.Now,
+		limiter:           auth.NewLoginLimiter(5, time.Minute, opts.Now),
+		recall:            recall.NewManager(),
+		assetVersion:      staticVersion(staticFS),
+		heartbeatInterval: 5 * time.Second,
 	}
 	s.renderer = newRenderer(tmplFS, s.templateFuncs())
 	s.mcp = mcpserver.NewHandler(mcpserver.Config{
