@@ -101,24 +101,45 @@ type SaveReportParams struct {
 	Recommendations   []ReportRecommendationWrite
 }
 
+// saveReportTxResult identifies the report row one transactional write produced.
+type saveReportTxResult struct {
+	ReportID    int64
+	Revision    int
+	GeneratedAt time.Time
+}
+
 // SaveReport writes a successful report, its system groups and its
 // recommendation snapshots in one transaction. A row with a newer cutoff is
 // never overwritten: that write returns ErrReportStale without changing data.
 func (s *Store) SaveReport(ctx context.Context, p SaveReportParams) error {
-	seen := make(map[[2]int64]bool, len(p.Recommendations))
-	for _, rec := range p.Recommendations {
-		key := [2]int64{rec.NotebookID, rec.WordID}
-		if seen[key] {
-			return fmt.Errorf("save report: duplicate recommendation %d/%d", rec.NotebookID, rec.WordID)
-		}
-		seen[key] = true
-	}
-
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("save report: begin: %w", err)
 	}
 	defer tx.Rollback()
+
+	if _, err := saveReportTx(ctx, tx, p); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("save report: commit: %w", err)
+	}
+	return nil
+}
+
+// saveReportTx writes the report, its recommendation snapshots and its system
+// "推荐单词" groups inside an existing transaction. SaveReport and the agent
+// write path share it so the cutoff-aware upsert and the group rewrite
+// semantics stay identical. It never commits.
+func saveReportTx(ctx context.Context, tx *sql.Tx, p SaveReportParams) (saveReportTxResult, error) {
+	seen := make(map[[2]int64]bool, len(p.Recommendations))
+	for _, rec := range p.Recommendations {
+		key := [2]int64{rec.NotebookID, rec.WordID}
+		if seen[key] {
+			return saveReportTxResult{}, fmt.Errorf("save report: duplicate recommendation %d/%d", rec.NotebookID, rec.WordID)
+		}
+		seen[key] = true
+	}
 
 	payload := ""
 	if len(p.Payload) > 0 {
@@ -143,25 +164,33 @@ func (s *Store) SaveReport(ctx context.Context, p SaveReportParams) error {
 		p.Model, formatTime(p.CutoffAt), p.Trigger, formatTime(p.GeneratedAt),
 		formatTime(p.GeneratedAt), formatTime(p.GeneratedAt))
 	if err != nil {
-		return fmt.Errorf("save report: upsert: %w", err)
+		return saveReportTxResult{}, fmt.Errorf("save report: upsert: %w", err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("save report: rows affected: %w", err)
+		return saveReportTxResult{}, fmt.Errorf("save report: rows affected: %w", err)
 	}
 	if n == 0 {
-		return ErrReportStale
+		return saveReportTxResult{}, ErrReportStale
 	}
 
-	var reportID int64
+	var (
+		out       saveReportTxResult
+		generated sql.NullString
+	)
 	if err := tx.QueryRowContext(ctx,
-		`SELECT id FROM reports WHERE user_id = ? AND report_date = ?`,
-		p.UserID, p.ReportDate).Scan(&reportID); err != nil {
-		return fmt.Errorf("save report: load id: %w", err)
+		`SELECT id, revision, generated_at FROM reports WHERE user_id = ? AND report_date = ?`,
+		p.UserID, p.ReportDate).Scan(&out.ReportID, &out.Revision, &generated); err != nil {
+		return saveReportTxResult{}, fmt.Errorf("save report: load id: %w", err)
+	}
+	if generated.Valid {
+		if err := scanTime(&out.GeneratedAt, generated.String); err != nil {
+			return saveReportTxResult{}, err
+		}
 	}
 	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM report_recommendations WHERE report_id = ?`, reportID); err != nil {
-		return fmt.Errorf("save report: clear recommendations: %w", err)
+		`DELETE FROM report_recommendations WHERE report_id = ?`, out.ReportID); err != nil {
+		return saveReportTxResult{}, fmt.Errorf("save report: clear recommendations: %w", err)
 	}
 
 	type notebookGroup struct {
@@ -192,10 +221,10 @@ func (s *Store) SaveReport(ctx context.Context, p SaveReportParams) error {
 				WHERE w.id = ? AND w.notebook_id = ? AND n.user_id = ?`,
 				rec.WordID, notebookID, p.UserID).Scan(&word, &name)
 			if errors.Is(err, sql.ErrNoRows) {
-				return ErrNotFound
+				return saveReportTxResult{}, ErrNotFound
 			}
 			if err != nil {
-				return fmt.Errorf("save report: load recommended word: %w", err)
+				return saveReportTxResult{}, fmt.Errorf("save report: load recommended word: %w", err)
 			}
 			wordTexts[rec.WordID] = word
 			notebookName = name
@@ -219,30 +248,30 @@ func (s *Store) SaveReport(ctx context.Context, p SaveReportParams) error {
 				INSERT INTO word_groups (notebook_id, name, is_system, created_at)
 				VALUES (?, ?, 1, ?)`, notebookID, RecommendedGroupName, formatTime(created))
 			if err != nil {
-				return fmt.Errorf("save report: create system group: %w", err)
+				return saveReportTxResult{}, fmt.Errorf("save report: create system group: %w", err)
 			}
 			groupID, err = res.LastInsertId()
 			if err != nil {
-				return fmt.Errorf("save report: system group id: %w", err)
+				return saveReportTxResult{}, fmt.Errorf("save report: system group id: %w", err)
 			}
 		case err != nil:
-			return fmt.Errorf("save report: load system group: %w", err)
+			return saveReportTxResult{}, fmt.Errorf("save report: load system group: %w", err)
 		case isSystem == 0:
 			if _, err := tx.ExecContext(ctx,
 				`UPDATE word_groups SET is_system = 1 WHERE id = ?`, groupID); err != nil {
-				return fmt.Errorf("save report: mark system group: %w", err)
+				return saveReportTxResult{}, fmt.Errorf("save report: mark system group: %w", err)
 			}
 		}
 
 		if _, err := tx.ExecContext(ctx,
 			`DELETE FROM word_group_members WHERE group_id = ?`, groupID); err != nil {
-			return fmt.Errorf("save report: clear system group: %w", err)
+			return saveReportTxResult{}, fmt.Errorf("save report: clear system group: %w", err)
 		}
 		for _, rec := range g.recs {
 			if _, err := tx.ExecContext(ctx,
 				`INSERT INTO word_group_members (group_id, word_id) VALUES (?, ?)`,
 				groupID, rec.WordID); err != nil {
-				return fmt.Errorf("save report: add system group member: %w", err)
+				return saveReportTxResult{}, fmt.Errorf("save report: add system group member: %w", err)
 			}
 		}
 		for _, rec := range g.recs {
@@ -250,16 +279,13 @@ func (s *Store) SaveReport(ctx context.Context, p SaveReportParams) error {
 				INSERT INTO report_recommendations
 				  (report_id, notebook_id, notebook_name, word_id, word, reason, position)
 				VALUES (?, ?, ?, ?, ?, ?, ?)`,
-				reportID, notebookID, notebookName, rec.WordID, wordTexts[rec.WordID],
+				out.ReportID, notebookID, notebookName, rec.WordID, wordTexts[rec.WordID],
 				rec.Reason, rec.Position); err != nil {
-				return fmt.Errorf("save report: insert recommendation: %w", err)
+				return saveReportTxResult{}, fmt.Errorf("save report: insert recommendation: %w", err)
 			}
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("save report: commit: %w", err)
-	}
-	return nil
+	return out, nil
 }
 
 // ReleaseReportClaim clears an in-flight lease after a canceled request. A

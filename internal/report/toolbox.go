@@ -49,6 +49,11 @@ type Toolbox struct {
 	reportOnce sync.Once
 	snapshot   store.ReportData
 	reportErr  error
+
+	// savedMu guards the one-time OnSaved registration used by write_report.
+	savedMu  sync.Mutex
+	savedSet bool
+	onSaved  func(WriteReportResult)
 }
 
 // NewToolbox builds a read toolbox for one scope.
