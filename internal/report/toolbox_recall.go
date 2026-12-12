@@ -101,14 +101,16 @@ func (t *Toolbox) QueryRecallLogs(ctx context.Context, q RecallLogQuery) (Recall
 	}
 
 	filter := store.RecallLogFilter{
-		From:       from,
-		To:         to,
-		Word:       q.Word,
-		NotebookID: optionalID(q.NotebookID),
-		GroupID:    optionalID(q.GroupID),
-		Known:      q.Known,
-		Limit:      clampRecallLimit(q.Limit),
-		Offset:     clampRecallOffset(q.Offset),
+		From:           from,
+		To:             to,
+		Word:           q.Word,
+		NotebookID:     optionalID(q.NotebookID),
+		GroupID:        optionalID(q.GroupID),
+		Known:          q.Known,
+		Limit:          clampRecallLimit(q.Limit),
+		Offset:         clampRecallOffset(q.Offset),
+		ReviewCountMin: optionalCount(q.ReviewCountMin),
+		ReviewCountMax: optionalCount(q.ReviewCountMax),
 	}
 	if err := applyRecallBounds(&filter, q); err != nil {
 		return RecallLogPage{}, err
@@ -215,8 +217,10 @@ func clampRecallOffset(offset int) int {
 	return offset
 }
 
-// applyRecallBounds validates the proficiency and review-count ranges and
-// copies them into the filter, with the same error texts as the MCP tool.
+// applyRecallBounds validates the proficiency and review-count ranges with the
+// same error texts as the MCP tool. It copies the proficiency bounds into the
+// filter; the review-count bounds are wired into the filter by the caller with
+// optionalCount (zero means "not set"), exactly like MCP.
 func applyRecallBounds(f *store.RecallLogFilter, in RecallLogQuery) error {
 	if in.ProficiencyMin != 0 {
 		if in.ProficiencyMin < 1 || in.ProficiencyMin > 10 {

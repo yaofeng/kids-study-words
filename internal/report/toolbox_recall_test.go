@@ -135,6 +135,120 @@ func TestQueryRecallLogsExcludesEqualCutoff(t *testing.T) {
 	}
 }
 
+// TestQueryRecallLogsFiltersRowsEndToEnd proves the query filters actually
+// constrain returned rows. TestQueryRecallLogsValidation only checks error
+// texts; a filter that is validated but never copied into
+// store.RecallLogFilter (as ReviewCountMin/Max once were) must fail here.
+func TestQueryRecallLogsFiltersRowsEndToEnd(t *testing.T) {
+	st := newToolboxStore(t)
+	ctx := context.Background()
+	loc := time.FixedZone("CST", 8*3600)
+	cutoff := time.Date(2026, 12, 11, 20, 30, 0, 0, loc)
+	user, nb, err := st.CreateFirstUser(ctx, "parent", "hash", "默认生词本")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	add := func(word string) store.Word {
+		t.Helper()
+		w, err := st.AddWord(ctx, nb.ID, store.Word{
+			Word: word, Proficiency: 5, AddedAt: cutoff.Add(-24 * time.Hour),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	apple, pear, cat := add("apple"), add("pear"), add("cat")
+
+	// Distinct answer times make the order deterministic. Resulting rows:
+	// apple review counts 1..5 (proficiency 6..10), pear 1..2 (6,5), cat 1 (4).
+	at := cutoff.Add(-10 * time.Hour)
+	answer := func(w store.Word, known bool) {
+		t.Helper()
+		if _, _, err := st.AnswerWord(ctx, nb.ID, w.ID, known, at); err != nil {
+			t.Fatal(err)
+		}
+		at = at.Add(10 * time.Minute)
+	}
+	answer(apple, true)
+	answer(pear, true)
+	answer(cat, false)
+	answer(apple, true)
+	answer(pear, false)
+	answer(apple, true)
+	answer(apple, true)
+	answer(apple, true)
+
+	tb := agentToolbox(t, st, user.ID, "2026-12-11", cutoff, loc)
+
+	countsOf := func(logs []RecallLogItem) []int {
+		out := make([]int, 0, len(logs))
+		for _, l := range logs {
+			out = append(out, l.ReviewCount)
+		}
+		return out
+	}
+	query := func(name string, q RecallLogQuery, wantTotal int, check func(RecallLogItem) bool, why string) RecallLogPage {
+		t.Helper()
+		page, err := tb.QueryRecallLogs(ctx, q)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if page.Total != wantTotal || page.Returned != wantTotal || len(page.Logs) != wantTotal {
+			t.Fatalf("%s: total=%d returned=%d len=%d want %d (review counts %v)",
+				name, page.Total, page.Returned, len(page.Logs), wantTotal, countsOf(page.Logs))
+		}
+		for _, l := range page.Logs {
+			if !check(l) {
+				t.Fatalf("%s: row word=%q review_count=%d proficiency_after=%d known=%v %s",
+					name, l.Word, l.ReviewCount, l.ProficiencyAfter, l.Known, why)
+			}
+		}
+		return page
+	}
+	wantCounts := func(name string, page RecallLogPage, want []int) {
+		t.Helper()
+		got := countsOf(page.Logs)
+		if len(got) != len(want) {
+			t.Fatalf("%s: review counts=%v want %v", name, got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("%s: review counts=%v want %v", name, got, want)
+			}
+		}
+	}
+
+	// Zero means "no constraint", matching MCP.
+	query("all", RecallLogQuery{Limit: 100}, 8, func(RecallLogItem) bool { return true }, "")
+
+	// ReviewCountMin/Max must actually reach the store query.
+	minPage := query("review_count_min", RecallLogQuery{ReviewCountMin: 2, Limit: 100}, 5,
+		func(l RecallLogItem) bool { return l.ReviewCount >= 2 }, "is below review_count_min=2")
+	wantCounts("review_count_min", minPage, []int{5, 4, 3, 2, 2})
+
+	maxPage := query("review_count_max", RecallLogQuery{ReviewCountMax: 2, Limit: 100}, 5,
+		func(l RecallLogItem) bool { return l.ReviewCount <= 2 }, "is above review_count_max=2")
+	wantCounts("review_count_max", maxPage, []int{2, 2, 1, 1, 1})
+
+	query("review_count_range", RecallLogQuery{ReviewCountMin: 2, ReviewCountMax: 4, Limit: 100}, 4,
+		func(l RecallLogItem) bool { return l.ReviewCount >= 2 && l.ReviewCount <= 4 }, "is outside [2,4]")
+
+	// Known and ProficiencyMin/Max guard the same class of drift.
+	known := true
+	query("known", RecallLogQuery{Known: &known, Limit: 100}, 6,
+		func(l RecallLogItem) bool { return l.Known }, "is not known")
+	unknown := false
+	query("unknown", RecallLogQuery{Known: &unknown, Limit: 100}, 2,
+		func(l RecallLogItem) bool { return !l.Known }, "is known")
+
+	query("proficiency_min", RecallLogQuery{ProficiencyMin: 6, Limit: 100}, 6,
+		func(l RecallLogItem) bool { return l.ProficiencyAfter >= 6 }, "is below proficiency_min=6")
+	query("proficiency_max", RecallLogQuery{ProficiencyMax: 4, Limit: 100}, 1,
+		func(l RecallLogItem) bool { return l.ProficiencyAfter <= 4 }, "is above proficiency_max=4")
+}
+
 func TestQueryRecallLogsValidation(t *testing.T) {
 	st := newToolboxStore(t)
 	ctx := context.Background()
