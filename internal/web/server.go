@@ -34,6 +34,7 @@ type Options struct {
 	Dict         Dictionary
 	AI           ExampleAI
 	ReportGen    ReportGenerator
+	ReportAgent  ReportRunner
 	Location     *time.Location
 	Version      string
 	CookieSecure bool
@@ -46,6 +47,7 @@ type Server struct {
 	dict         Dictionary
 	ai           ExampleAI
 	reportGen    ReportGenerator
+	reportAgent  ReportRunner
 	loc          *time.Location
 	version      string
 	cookieSecure bool
@@ -90,6 +92,7 @@ func New(opts Options) (*Server, error) {
 		dict:              opts.Dict,
 		ai:                opts.AI,
 		reportGen:         opts.ReportGen,
+		reportAgent:       opts.ReportAgent,
 		loc:               opts.Location,
 		version:           opts.Version,
 		cookieSecure:      opts.CookieSecure,
@@ -97,7 +100,7 @@ func New(opts Options) (*Server, error) {
 		limiter:           auth.NewLoginLimiter(5, time.Minute, opts.Now),
 		recall:            recall.NewManager(),
 		assetVersion:      staticVersion(staticFS),
-		heartbeatInterval: 5 * time.Second,
+		heartbeatInterval: 15 * time.Second,
 	}
 	s.renderer = newRenderer(tmplFS, s.templateFuncs())
 	s.mcp = mcpserver.NewHandler(mcpserver.Config{
@@ -200,7 +203,9 @@ func (s *Server) routes(staticFS fs.FS) http.Handler {
 
 	mux.HandleFunc("GET /reports", s.handleReportsList)
 	mux.HandleFunc("GET /reports/{date}", s.handleReportDetail)
-	mux.HandleFunc("POST /reports/{date}/generate", s.handleReportGenerate)
+	mux.HandleFunc("POST /reports/{date}/runs", s.handleReportRunStart)
+	mux.HandleFunc("GET /reports/{date}/runs/{run_id}/events", s.handleReportRunEvents)
+	mux.HandleFunc("POST /reports/{date}/runs/{run_id}/cancel", s.handleReportRunCancel)
 
 	mux.HandleFunc("GET /settings", s.handleSettingsPage)
 	mux.HandleFunc("POST /settings/password", s.handleChangePassword)

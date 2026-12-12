@@ -11,39 +11,31 @@
     </div>
   </div>
 </header>
-{{if not .AIEnabled}}<p class="alert alert-error" role="alert">学习报告需要配置 AI 后才能启用。</p>{{end}}
+{{if not .AgentEnabled}}<p class="alert alert-error" role="alert">学习报告需要配置 AI 后才能启用。</p>{{end}}
 {{if .Notice}}<p class="alert alert-error" role="alert">{{.Notice}}</p>{{end}}
 {{if .UpdateFailed}}<p class="alert alert-error" role="alert">本次更新失败，已保留上一次报告。</p>{{end}}
 {{if .Live}}
 <section id="report-live" class="card report-live"
-         data-stream-url="/reports/{{.Date}}/generate"
+         data-event-url="{{.EventURL}}"
          data-done-url="/reports/{{.Date}}"
+         data-start-url="/reports/{{.Date}}/runs"{{if .RunID}}
+         data-cancel-url="/reports/{{.Date}}/runs/{{.RunID}}/cancel"{{end}}
          data-autostart="{{if .Autostart}}1{{else}}0{{end}}">
-  <p id="report-live-status"{{if not .Autostart}} hidden{{end}}>系统正在分析今天的学习情况，请稍后……</p>
-  <p id="report-live-hint" class="muted-text"{{if not .Autostart}} hidden{{end}}>仍在分析中，通常需要 20–60 秒。</p>
+  <p id="report-live-status" class="report-live-status">正在分析…</p>
   <p id="report-live-elapsed" class="muted-text" hidden></p>
-  <div id="report-live-fields" hidden>
-    <p class="report-live-score">得分 <strong id="report-live-score"></strong></p>
-    <p>新学会 <strong id="report-live-learned"></strong> 个单词</p>
-    <p id="report-live-comment"></p>
-    <p id="report-live-next-step"></p>
-    <ul id="report-live-recommendations"></ul>
-  </div>
-  <div id="report-live-actions" hidden>
+  <pre id="report-process-text" class="report-process-text" hidden></pre>
+  <ul id="report-process-live" class="report-process-items"></ul>
+  <div id="report-live-actions" class="report-live-actions">
+    <button class="btn" type="button" data-report-stop{{if not .RunID}} hidden{{end}}>停止本次生成</button>
     <button class="btn btn-primary" type="button" data-report-retry hidden>重新生成</button>
     <a class="btn btn-primary" id="report-live-go-recall" href="/recall" hidden>去回忆</a>
   </div>
-  <noscript>
-    <form method="post" action="/reports/{{.Date}}/generate" class="report-generate">
-      {{template "csrf" .}}
-      <button class="btn btn-primary" type="submit">生成今天的报告</button>
-    </form>
-  </noscript>
 </section>
 {{end}}
 {{if .ShowGenerate}}
-<form method="post" action="/reports/{{.Date}}/generate" class="report-generate" data-report-generate>
+<form method="post" action="/reports/{{.Date}}/runs" class="report-generate" data-report-start>
   {{template "csrf" .}}
+  {{if .ForceGenerate}}<input type="hidden" name="force" value="1">{{end}}
   <button class="btn btn-primary" type="submit">{{.GenerateLabel}}</button>
 </form>
 {{end}}
@@ -52,6 +44,20 @@
 {{end}}
 {{if .HasReport}}
 {{if eq .ReportStatus "success"}}
+{{if .Process}}
+<details class="report-process">
+  <summary>分析过程 · {{.Process.ToolCount}} 次工具调用 · 耗时 {{.Process.DurationText}}</summary>
+  <ul class="report-process-items">
+    {{range .Process.Items}}
+    <li class="report-process-item">
+      <span class="report-process-label">{{.Label}}</span>
+      {{if .Detail}}<span class="report-process-detail">{{.Detail}}</span>{{end}}
+      {{if .ElapsedMS}}<span class="report-process-elapsed">{{.ElapsedMS}} ms</span>{{end}}
+    </li>
+    {{end}}
+  </ul>
+</details>
+{{end}}
 <section class="card report-hero">
   <p class="report-score-line"><span class="report-score">{{.Score}}</span> 分</p>
   <p class="report-learned">今天新学会 <strong>{{.NewlyLearned}}</strong> 个单词</p>
@@ -120,9 +126,9 @@
   {{else}}<p class="muted-text">暂无推荐单词。</p>{{end}}
 </section>
 {{else}}
-<p class="card empty-state">{{.StatusMessage}}</p>
+{{if .StatusMessage}}<p class="card empty-state">{{.StatusMessage}}</p>{{end}}
 {{end}}
 {{else}}
-<p class="card empty-state">这一天还没有生成报告。</p>
+{{if not .Live}}<p class="card empty-state">这一天还没有生成报告。</p>{{end}}
 {{end}}
 {{end}}

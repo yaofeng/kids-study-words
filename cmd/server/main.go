@@ -20,6 +20,7 @@ import (
 	"github.com/yaofeng/kids-study-words/internal/config"
 	"github.com/yaofeng/kids-study-words/internal/dict"
 	"github.com/yaofeng/kids-study-words/internal/report"
+	"github.com/yaofeng/kids-study-words/internal/report/adkloop"
 	"github.com/yaofeng/kids-study-words/internal/store"
 	"github.com/yaofeng/kids-study-words/internal/web"
 	"golang.org/x/term"
@@ -152,15 +153,53 @@ func newReportGenerator(cfg config.Config, st *store.Store, now func() time.Time
 		cfg.AIRequestTimeout, cfg.AIStreamTotalTimeout)
 }
 
+// Report agent defaults. Task 13 adds config.Config.ReportAgentTimeout
+// (REPORT_AGENT_TIMEOUT) and switches these bounds to that value.
+const (
+	reportAgentTimeout       = 10 * time.Minute
+	minReportRunStaleAfter   = 15 * time.Minute
+	reportRunStaleAfterSlack = 5 * time.Minute
+)
+
+// newReportAgent builds the agent-backed report runner used by the page and
+// the run API. It returns nil unless AI is fully configured. Construction never
+// contacts the provider.
+func newReportAgent(cfg config.Config, st *store.Store, now func() time.Time) (web.ReportRunner, error) {
+	if cfg.AIBaseURL == "" || cfg.AIAPIKey == "" || cfg.AIModel == "" {
+		return nil, nil
+	}
+	loop, err := adkloop.New(adkloop.Config{
+		BaseURL:  cfg.AIBaseURL,
+		APIKey:   cfg.AIAPIKey,
+		Model:    cfg.AIModel,
+		Location: cfg.Location,
+	})
+	if err != nil {
+		return nil, err
+	}
+	// TODO(Task 13): replace reportAgentTimeout with cfg.ReportAgentTimeout.
+	timeout := reportAgentTimeout
+	staleAfter := minReportRunStaleAfter
+	if candidate := timeout + reportRunStaleAfterSlack; candidate > staleAfter {
+		staleAfter = candidate
+	}
+	return report.NewCoordinator(st, loop, cfg.Location, now, report.CoordinatorOptions{
+		Model:         cfg.AIModel,
+		Timeout:       timeout,
+		RunStaleAfter: staleAfter,
+	}), nil
+}
+
 // buildWebOptions keeps the serve-time options in one testable place so the
-// report generator cannot be dropped from the web wiring.
+// report generator and agent cannot be dropped from the web wiring.
 func buildWebOptions(cfg config.Config, st *store.Store, d web.Dictionary, version string,
-	exampleAI web.ExampleAI, reportGen web.ReportGenerator) web.Options {
+	exampleAI web.ExampleAI, reportGen web.ReportGenerator, reportAgent web.ReportRunner) web.Options {
 	return web.Options{
 		Store:        st,
 		Dict:         d,
 		AI:           exampleAI,
 		ReportGen:    reportGen,
+		ReportAgent:  reportAgent,
 		Location:     cfg.Location,
 		Version:      version,
 		CookieSecure: cfg.CookieSecure,
@@ -194,16 +233,20 @@ func serve() error {
 		exampleAI = client
 	}
 
-	// One generator serves both the nightly scheduler and the manual trigger.
-	// Without a fully configured AI client neither is started.
+	// One generator serves the nightly scheduler until Task 13 switches it to
+	// the Coordinator; the same Coordinator backs the page's run API.
 	reportGen := newReportGenerator(cfg, st, time.Now)
 	var reportGenIface web.ReportGenerator
 	if reportGen != nil {
 		reportGenIface = reportGen
 		go report.NewScheduler(st, reportGen, cfg.Location, true, time.Now).Run(ctx)
 	}
+	reportAgent, err := newReportAgent(cfg, st, time.Now)
+	if err != nil {
+		return fmt.Errorf("报告 Agent 初始化失败: %w", err)
+	}
 
-	app, err := web.New(buildWebOptions(cfg, st, d, version, exampleAI, reportGenIface))
+	app, err := web.New(buildWebOptions(cfg, st, d, version, exampleAI, reportGenIface, reportAgent))
 	if err != nil {
 		return err
 	}
