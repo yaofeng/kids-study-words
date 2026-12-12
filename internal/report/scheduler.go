@@ -63,10 +63,30 @@ func (s *Scheduler) RunOnce(ctx context.Context) error {
 		return err
 	}
 	dates := reportDates(s.now(), s.loc)
+	today := s.now().In(s.loc).Format("2006-01-02")
 	for _, userID := range users {
 		for _, date := range dates {
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			dateStr := date.Format("2006-01-02")
+			// Auto-generate only dates that were never attempted. The one
+			// exception is today's successful report: the 23:00 pass may
+			// recompute it when answers arrived after the manual cutoff.
+			// Failed dates are never retried automatically; the report page
+			// offers an explicit "重新生成报告" action instead.
+			rep, repErr := s.store.ReportByUserDate(ctx, userID, dateStr)
+			switch {
+			case repErr == nil:
+				if !(dateStr == today && rep.Status == store.ReportStatusSuccess) {
+					continue
+				}
+			case errors.Is(repErr, store.ErrNotFound):
+				// Never attempted: fall through and generate.
+			default:
+				slog.Error("report scheduler: load report",
+					"user_id", userID, "date", dateStr, "err", repErr)
+				continue
 			}
 			y, m, d := date.In(s.loc).Date()
 			cutoff := time.Date(y, m, d, 23, 0, 0, 0, s.loc)

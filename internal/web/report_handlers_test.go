@@ -111,7 +111,7 @@ func TestReportsListStatuses(t *testing.T) {
 	}
 	body := tc.get("/reports").Body.String()
 	for _, want := range []string{
-		"已更新", "当天练习不足 10 个不同单词，未生成报告。", "生成失败，系统会继续重试。", "正在生成…",
+		"已更新", "当天练习不足 10 个不同单词，未生成报告。", "生成失败，可点开重新生成。", "正在生成…",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing %q in %s", want, body)

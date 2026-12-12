@@ -413,8 +413,73 @@ func TestReportPageRetryButtonOnFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := tc.get("/reports/2020-01-02").Body.String()
-	if !strings.Contains(body, "重新生成") {
-		t.Fatalf("retry button missing: %s", body)
+	for _, want := range []string{"分析失败了，请重新生成报告。", "重新生成报告", `data-autostart="0"`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %q: %s", want, body)
+		}
+	}
+}
+
+func TestReportFailurePageShowsReadableReason(t *testing.T) {
+	tc := newAuthedTestClientWithReportGen(t)
+	if err := tc.store.SaveReportFailure(context.Background(), store.FailureParams{
+		UserID: tc.user.ID, ReportDate: "2020-01-02", Status: store.ReportStatusModelError,
+		LastError: "ai: service returned status 404",
+		CutoffAt:  time.Date(2020, 1, 2, 23, 0, 0, 0, time.UTC),
+		Trigger:   store.ReportTriggerScheduled, Now: time.Date(2020, 1, 2, 23, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	body := tc.get("/reports/2020-01-02").Body.String()
+	for _, want := range []string{
+		"AI 接口地址可能缺少 /v1，请检查 AI_BASE_URL。",
+		"重新生成报告",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %q: %s", want, body)
+		}
+	}
+	if strings.Contains(body, "ai: service returned status 404") {
+		t.Fatalf("raw upstream error leaked to the page: %s", body)
+	}
+}
+
+func TestReportPastFailureRegenerateStreamsAndOverwrites(t *testing.T) {
+	ai := &streamAI{}
+	tc := newAuthedTestClientWithOptions(t, func(o *Options) {
+		o.ReportGen = report.NewGenerator(o.Store, ai, time.UTC, time.Now)
+	})
+	ctx := context.Background()
+	for i := 0; i < 12; i++ {
+		w, err := tc.store.AddWord(ctx, tc.notebook.ID, store.Word{
+			Word:    "past" + strings.Repeat("a", i+1),
+			AddedAt: time.Date(2019, 12, 1, 0, 0, 0, 0, time.UTC),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := tc.store.AnswerWord(ctx, tc.notebook.ID, w.ID, true,
+			time.Date(2020, 1, 2, 10, i, 0, 0, time.UTC)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tc.store.SaveReportFailure(ctx, store.FailureParams{
+		UserID: tc.user.ID, ReportDate: "2020-01-02", Status: store.ReportStatusModelError,
+		LastError: "ai: service returned status 404",
+		CutoffAt:  time.Date(2020, 1, 2, 23, 0, 0, 0, time.UTC),
+		Trigger:   store.ReportTriggerScheduled, Now: time.Date(2020, 1, 2, 23, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp := streamRequest(t, tc, "/reports/2020-01-02/generate")
+	events := parseNDJSON(t, resp.Body.Bytes())
+	last := events[len(events)-1]
+	if last.Type != "done" || last.Redirect != "/reports/2020-01-02" {
+		t.Fatalf("last event=%+v", last)
+	}
+	r, err := tc.store.ReportByUserDate(ctx, tc.user.ID, "2020-01-02")
+	if err != nil || r.Status != store.ReportStatusSuccess || r.Score == nil || *r.Score != 77 {
+		t.Fatalf("report should be overwritten in place: %+v err=%v", r, err)
 	}
 }
 

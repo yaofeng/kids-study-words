@@ -239,7 +239,7 @@ func (s *Server) buildReportDetail(w http.ResponseWriter, r *http.Request, dateS
 		case store.ReportStatusRunning:
 			data.StatusMessage = "正在生成…"
 		default:
-			data.StatusMessage = "生成失败，系统会继续重试。"
+			data.StatusMessage = reportFailureReason(rep)
 		}
 	}
 	failure := hasReport && isReportFailureStatus(rep.Status)
@@ -247,7 +247,7 @@ func (s *Server) buildReportDetail(w http.ResponseWriter, r *http.Request, dateS
 	data.ShowGenerate = data.AIEnabled && (failure || (isToday && needsReport))
 	if data.ShowGenerate {
 		if failure {
-			data.GenerateLabel = "重新生成"
+			data.GenerateLabel = "重新生成报告"
 		} else {
 			data.GenerateLabel = "生成今天的报告"
 		}
@@ -358,6 +358,33 @@ func reportFailureMessage(out report.Outcome) string {
 		return msg
 	}
 	return "分析失败了，请再试一次。"
+}
+
+// aiStatusFromText extracts a known upstream status from a stored failure
+// text (for example "ai: service returned status 404"). Unknown text yields 0.
+func aiStatusFromText(text string) int {
+	for _, code := range []int{
+		http.StatusNotFound, http.StatusUnauthorized,
+		http.StatusForbidden, http.StatusTooManyRequests,
+	} {
+		if strings.Contains(text, "status "+strconv.Itoa(code)) {
+			return code
+		}
+	}
+	return 0
+}
+
+// reportFailureReason is the readable reason shown on a failed report page.
+// Only known upstream statuses are mapped; the stored error text is never
+// rendered verbatim.
+func reportFailureReason(rep store.Report) string {
+	if code := aiStatusFromText(rep.LastError); code != 0 {
+		return aiStatusMessage(code)
+	}
+	if rep.Status == store.ReportStatusTimeout || rep.LastAttemptStatus == store.ReportStatusTimeout {
+		return "分析超时了，请稍后重新生成报告。"
+	}
+	return "分析失败了，请重新生成报告。"
 }
 
 // streamReport writes NDJSON events as the report is generated. Model output is

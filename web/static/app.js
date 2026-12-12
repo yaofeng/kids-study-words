@@ -316,6 +316,7 @@ function startReportStream(url, force) {
   const items = [];
 
   if (status) status.textContent = '系统正在分析今天的学习情况，请稍后……';
+  if (status) status.hidden = false;
   if (hint) hint.hidden = false;
   startReportElapsed();
   if (fields) fields.hidden = true;
