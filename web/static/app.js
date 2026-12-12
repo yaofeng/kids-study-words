@@ -363,9 +363,34 @@ function reportTimelineItem(ui, ev, detail) {
 // reportEvents is the EventSource currently following a run, if any.
 let reportEvents = null;
 
+// reportCancelURL derives the stop endpoint from the stream URL of the run
+// being followed, so 停止本次生成 can never target a previous run.
+function reportCancelURL(streamURL) {
+  const match = /^(.*)\/events(?:\?[^#]*)?$/.exec(streamURL || '');
+  return match && match[1] ? match[1] + '/cancel' : '';
+}
+
+// applyReportCancelURL points the stop button at the run whose stream is now
+// being followed. It always rewrites the URL — even over a server-rendered one
+// — because a retry starts a new run on the same page.
+function applyReportCancelURL(ui, streamURL) {
+  if (!ui || !ui.live) return;
+  const cancelURL = reportCancelURL(streamURL);
+  if (cancelURL) {
+    ui.live.dataset.cancelUrl = cancelURL;
+  } else {
+    clearReportCancelURL(ui);
+  }
+}
+
+function clearReportCancelURL(ui) {
+  if (ui && ui.live) delete ui.live.dataset.cancelUrl;
+}
+
 function followReportRun(eventURL) {
   const ui = reportLiveElements();
   if (!ui || !eventURL) return;
+  applyReportCancelURL(ui, eventURL);
   if (reportEvents) {
     reportEvents.close();
     reportEvents = null;
@@ -424,6 +449,7 @@ function followReportRun(eventURL) {
         terminal = true;
         es.close();
         reportEvents = null;
+        clearReportCancelURL(ui);
         hideReportElapsed();
         if (ui.stop) ui.stop.hidden = true;
         window.location.assign(doneURL);
@@ -432,6 +458,7 @@ function followReportRun(eventURL) {
         terminal = true;
         es.close();
         reportEvents = null;
+        clearReportCancelURL(ui);
         hideReportElapsed();
         if (ui.stop) ui.stop.hidden = true;
         if (ev.code === 'stale_cutoff') {
@@ -480,16 +507,16 @@ async function startReportRun(startURL, force) {
     }
     if (data.status === 'insufficient') {
       hideReportElapsed();
+      clearReportCancelURL(ui);
+      if (ui.stop) ui.stop.hidden = true;
       if (ui.status) ui.status.textContent = data.message || '练习的单词还不够生成报告。';
       if (ui.retry) ui.retry.hidden = true;
       if (ui.goRecall) ui.goRecall.hidden = false;
       return;
     }
     if (data.stream_url) {
-      // A freshly started run has no rendered cancel URL yet.
-      if (data.run_id && !ui.live.dataset.cancelUrl) {
-        ui.live.dataset.cancelUrl = ui.live.dataset.startUrl + '/' + data.run_id + '/cancel';
-      }
+      // followReportRun rewrites the cancel URL from this run's stream URL,
+      // replacing any endpoint left over from the previous run.
       if (ui.stop) ui.stop.hidden = false;
       followReportRun(data.stream_url);
       return;
@@ -497,6 +524,8 @@ async function startReportRun(startURL, force) {
     window.location.assign(data.report_url || ui.live.dataset.doneUrl);
   } catch {
     hideReportElapsed();
+    clearReportCancelURL(ui);
+    if (ui.stop) ui.stop.hidden = true;
     if (ui.status) ui.status.textContent = '启动分析失败，请稍后再试。';
     if (ui.retry) ui.retry.hidden = false;
   }
@@ -542,6 +571,7 @@ document.addEventListener('click', async (event) => {
       headers: { 'X-CSRF-Token': reportCSRFToken() },
     });
     if (response.ok || response.status === 409) {
+      clearReportCancelURL(ui);
       stop.hidden = true;
       hideReportElapsed();
       if (reportEvents) {

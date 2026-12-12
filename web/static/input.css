@@ -1327,3 +1327,11 @@
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* The hidden attribute must beat component display rules such as .btn
+   (inline-flex). Preflight's [hidden] rule has the same specificity and comes
+   first, so a later component rule silently re-shows a hidden control. The
+   live report actions and the notebook 更多 button rely on `hidden`. */
+[hidden]:where(:not([hidden=until-found])) {
+  display: none !important;
+}

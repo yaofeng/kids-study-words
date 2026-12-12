@@ -567,3 +567,134 @@ func TestAppJSNoNDJSONAndUsesEventSource(t *testing.T) {
 		}
 	}
 }
+
+// TestReportPageLiveInitialActionsHidden pins the initial live-page markup to
+// the hidden attribute: retry and 去回忆 are hidden until a terminal event or
+// insufficient-practice response reveals them, and stop is hidden until a run
+// exists.
+func TestReportPageLiveInitialActionsHidden(t *testing.T) {
+	runner := &fakeReportRunner{}
+	tc := newRunnerClient(t, runner)
+	today := time.Now().In(time.UTC).Format("2006-01-02")
+	createTestRun(t, tc.store, tc.user.ID, "run-actions", today, time.Now().UTC())
+
+	body := tc.get("/reports/today?run=run-actions").Body.String()
+	for _, want := range []string{
+		`data-report-retry hidden`,
+		`id="report-live-go-recall" href="/recall" hidden`,
+		`data-cancel-url="/reports/` + today + `/runs/run-actions/cancel"`,
+		`data-report-stop>停止本次生成</button>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("live run page missing %q: %s", want, body)
+		}
+	}
+
+	// Autostart renders before a run id exists, so the stop button must stay
+	// hidden until the start response supplies one.
+	auto := newRunnerClient(t, &fakeReportRunner{})
+	autoBody := auto.get("/reports/today?generate=1").Body.String()
+	for _, want := range []string{
+		`data-autostart="1"`,
+		`data-report-stop hidden`,
+		`data-report-retry hidden`,
+		`id="report-live-go-recall" href="/recall" hidden`,
+	} {
+		if !strings.Contains(autoBody, want) {
+			t.Fatalf("autostart page missing %q: %s", want, autoBody)
+		}
+	}
+}
+
+// TestHiddenAttributeBeatsComponentDisplay guards the CSS that makes the
+// markup above effective: .btn sets display:inline-flex and preflight's
+// earlier [hidden] rule loses the tie, so a later !important [hidden] rule is
+// required for the JS hidden toggles to actually hide anything.
+func TestHiddenAttributeBeatsComponentDisplay(t *testing.T) {
+	const minified = "[hidden]:where(:not([hidden=until-found])){display:none!important}"
+	built, err := os.ReadFile("../../web/static/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ruleAt := strings.Index(string(built), minified)
+	if ruleAt < 0 {
+		t.Fatalf("app.css is missing the [hidden] override; run make css")
+	}
+	btnAt := strings.Index(string(built), ".btn{display:inline-flex")
+	if btnAt < 0 {
+		t.Fatal("app.css is missing the .btn display rule")
+	}
+	if ruleAt < btnAt {
+		t.Fatalf("[hidden] override at %d precedes .btn at %d; component display may win", ruleAt, btnAt)
+	}
+
+	source, err := os.ReadFile("../../web/static/input.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(source), "[hidden]:where(:not([hidden=until-found]))") ||
+		!strings.Contains(string(source), "display: none !important;") {
+		t.Fatal("input.css lost the [hidden] override that app.css must be built from")
+	}
+}
+
+// TestAppJSCancelURLTracksFollowedRun pins the stop endpoint to the run being
+// followed. The previous implementation kept a server-rendered cancel URL for
+// run A, so after a retry started run B, 停止本次生成 cancelled A instead.
+func TestAppJSCancelURLTracksFollowedRun(t *testing.T) {
+	js, err := os.ReadFile("../../web/static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(js)
+	if strings.Contains(src, "&& !ui.live.dataset.cancelUrl") {
+		t.Fatal("app.js still guards the cancel URL behind '!...cancelUrl'; a retry must rewrite it")
+	}
+	start := appJSFunctionBody(t, src, "async function startReportRun(")
+	if strings.Contains(start, "dataset.cancelUrl =") {
+		t.Fatal("startReportRun must leave the cancel URL to followReportRun")
+	}
+
+	follow := appJSFunctionBody(t, src, "function followReportRun(")
+	if !strings.Contains(follow, "applyReportCancelURL(ui, eventURL)") {
+		t.Fatal("followReportRun must set the cancel URL from the stream it follows")
+	}
+	if got := strings.Count(follow, "clearReportCancelURL(ui)"); got != 2 {
+		t.Fatalf("followReportRun must clear the cancel URL on both terminal events, got %d", got)
+	}
+
+	apply := appJSFunctionBody(t, src, "function applyReportCancelURL(")
+	if !strings.Contains(apply, "ui.live.dataset.cancelUrl = cancelURL") {
+		t.Fatal("applyReportCancelURL must overwrite the cancel URL unconditionally")
+	}
+	clear := appJSFunctionBody(t, src, "function clearReportCancelURL(")
+	if !strings.Contains(clear, "delete ui.live.dataset.cancelUrl") {
+		t.Fatal("clearReportCancelURL must remove the stale cancel URL")
+	}
+
+	stopAt := strings.Index(src, "'[data-report-stop]'")
+	if stopAt < 0 {
+		t.Fatal("app.js has no stop-button handler")
+	}
+	if !strings.Contains(src[stopAt:], "clearReportCancelURL(ui)") {
+		t.Fatal("the stop handler must clear the cancel URL after a successful cancel")
+	}
+}
+
+// appJSFunctionBody returns the source of one top-level JS function, up to the
+// next top-level function declaration.
+func appJSFunctionBody(t *testing.T, src, signature string) string {
+	t.Helper()
+	start := strings.Index(src, signature)
+	if start < 0 {
+		t.Fatalf("app.js is missing %q", signature)
+	}
+	rest := src[start+len(signature):]
+	end := len(rest)
+	for _, marker := range []string{"\nfunction ", "\nasync function "} {
+		if i := strings.Index(rest, marker); i >= 0 && i < end {
+			end = i
+		}
+	}
+	return rest[:end]
+}
