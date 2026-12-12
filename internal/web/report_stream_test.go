@@ -166,6 +166,94 @@ func streamRequest(t *testing.T, tc *testClient, path string) *httptest.Response
 	return tc.do(req)
 }
 
+// headerFallbackWebAI fails before any streamed byte and answers the
+// non-streaming fallback with a valid report.
+type headerFallbackWebAI struct {
+	inner       *streamAI
+	streamErr   error
+	completeErr error
+	streamCalls int
+	calls       int
+}
+
+func (a *headerFallbackWebAI) Complete(_ context.Context, _, user string) (string, error) {
+	a.calls++
+	if a.completeErr != nil {
+		return "", a.completeErr
+	}
+	return a.inner.result(user)
+}
+
+func (a *headerFallbackWebAI) CompleteStream(_ context.Context, _, _ string, _ func(string) error) error {
+	a.streamCalls++
+	return a.streamErr
+}
+
+type webTimeoutError struct{}
+
+func (webTimeoutError) Error() string   { return "i/o timeout" }
+func (webTimeoutError) Timeout() bool   { return true }
+func (webTimeoutError) Temporary() bool { return true }
+
+func TestReportStreamHeaderFallbackNotice(t *testing.T) {
+	ai := &headerFallbackWebAI{inner: &streamAI{}, streamErr: webTimeoutError{}}
+	tc := newAuthedTestClientWithOptions(t, func(o *Options) {
+		o.ReportGen = report.NewGenerator(o.Store, ai, time.UTC, time.Now)
+	})
+	seedTodayAnswers(t, tc, 12)
+	resp := streamRequest(t, tc, "/reports/today/generate")
+	events := parseNDJSON(t, resp.Body.Bytes())
+	if len(events) < 2 || events[0].Type != "notice" ||
+		!strings.Contains(events[0].Message, "网关没有流式返回，已改用一次性生成") {
+		t.Fatalf("missing fallback notice: %+v", events)
+	}
+	last := events[len(events)-1]
+	if last.Type != "done" || last.Redirect != "/reports/"+todayUTC() {
+		t.Fatalf("last event=%+v", last)
+	}
+	if ai.streamCalls != 1 || ai.calls != 1 {
+		t.Fatalf("fallback must run once: streamCalls=%d calls=%d", ai.streamCalls, ai.calls)
+	}
+	r, err := tc.store.ReportByUserDate(context.Background(), tc.user.ID, todayUTC())
+	if err != nil || r.Status != store.ReportStatusSuccess {
+		t.Fatalf("fallback report not saved: %+v err=%v", r, err)
+	}
+}
+
+func TestReportStreamHeaderFallbackFailure(t *testing.T) {
+	ai := &headerFallbackWebAI{
+		inner:       &streamAI{},
+		streamErr:   webTimeoutError{},
+		completeErr: context.DeadlineExceeded,
+	}
+	tc := newAuthedTestClientWithOptions(t, func(o *Options) {
+		o.ReportGen = report.NewGenerator(o.Store, ai, time.UTC, time.Now)
+	})
+	seedTodayAnswers(t, tc, 12)
+	resp := streamRequest(t, tc, "/reports/today/generate")
+	events := parseNDJSON(t, resp.Body.Bytes())
+	last := events[len(events)-1]
+	if last.Type != "error" {
+		t.Fatalf("last event=%+v", last)
+	}
+	r, err := tc.store.ReportByUserDate(context.Background(), tc.user.ID, todayUTC())
+	if err != nil || r.Status != store.ReportStatusTimeout {
+		t.Fatalf("fallback failure should record timeout: %+v err=%v", r, err)
+	}
+}
+
+func TestReportNoticeRenderedByJS(t *testing.T) {
+	js, err := os.ReadFile("../../web/static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"case 'notice'", "ev.message"} {
+		if !strings.Contains(string(js), want) {
+			t.Fatalf("app.js is missing notice rendering: %q", want)
+		}
+	}
+}
+
 func TestReportStreamTimeoutMessage(t *testing.T) {
 	gen := &scriptedReportGen{out: report.Outcome{Status: store.ReportStatusTimeout}}
 	tc := newAuthedTestClientWithOptions(t, func(o *Options) { o.ReportGen = gen })

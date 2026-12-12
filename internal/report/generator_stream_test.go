@@ -67,6 +67,24 @@ func lastLogFields(t *testing.T, buf *bytes.Buffer) map[string]any {
 	return nil
 }
 
+func logFieldsForOp(t *testing.T, buf *bytes.Buffer, op string) map[string]any {
+	t.Helper()
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			continue
+		}
+		if m["op"] == op {
+			return m
+		}
+	}
+	t.Fatalf("no log line with op=%s: %s", op, buf.String())
+	return nil
+}
+
 func TestGenerateStreamIdleTimeoutLogsStage(t *testing.T) {
 	logs := captureReportLogs(t)
 	st := newGenStore(t)
@@ -103,7 +121,7 @@ func TestGenerateStreamHeaderTimeoutLogsStage(t *testing.T) {
 	if err != nil || out.Status != store.ReportStatusTimeout {
 		t.Fatalf("out=%+v err=%v", out, err)
 	}
-	fields := lastLogFields(t, logs)
+	fields := logFieldsForOp(t, logs, "stream")
 	if fields["stage"] != "header" || fields["bytes"] != float64(0) || fields["attempt"] != float64(1) {
 		t.Fatalf("log fields=%v", fields)
 	}
@@ -236,6 +254,160 @@ func TestGenerateStreamStatusErrorLogsCode(t *testing.T) {
 		if fields["attempt"] != wantAttempt {
 			t.Fatalf("code %d: attempt=%v", code, fields["attempt"])
 		}
+	}
+}
+
+// fallbackAI fails the stream before any byte and answers normal requests.
+type fallbackAI struct {
+	streamErr   error
+	completeErr error
+	streamCalls int
+	calls       int
+}
+
+func (f *fallbackAI) Complete(_ context.Context, _, user string) (string, error) {
+	f.calls++
+	if f.completeErr != nil {
+		return "", f.completeErr
+	}
+	return validResultFor(user)
+}
+
+func (f *fallbackAI) CompleteStream(_ context.Context, _, _ string, _ func(string) error) error {
+	f.streamCalls++
+	return f.streamErr
+}
+
+// partialTimeoutAI sends a delta and then fails; it must not trigger fallback.
+type partialTimeoutAI struct {
+	delta       string
+	err         error
+	streamCalls int
+	calls       int
+}
+
+func (f *partialTimeoutAI) Complete(_ context.Context, _, user string) (string, error) {
+	f.calls++
+	return validResultFor(user)
+}
+
+func (f *partialTimeoutAI) CompleteStream(_ context.Context, _, _ string, onDelta func(string) error) error {
+	f.streamCalls++
+	if f.delta != "" {
+		if err := onDelta(f.delta); err != nil {
+			return err
+		}
+	}
+	return f.err
+}
+
+func TestGenerateStreamHeaderTimeoutFallsBackOnce(t *testing.T) {
+	st := newGenStore(t)
+	u, _, _, loc := seedReportUser(t, st, 12)
+	now := time.Date(2026, 12, 11, 20, 0, 0, 0, loc)
+	fake := &fallbackAI{streamErr: timeoutError{}}
+	gen := NewGenerator(st, fake, loc, func() time.Time { return now })
+	var events []StreamEvent
+	out, err := gen.GenerateUserDate(context.Background(), u.ID, reportDate(loc), Options{
+		Trigger: TriggerManual, Cutoff: now,
+		OnEvent: func(ev StreamEvent) { events = append(events, ev) },
+	})
+	if err != nil || out.Status != store.ReportStatusSuccess {
+		t.Fatalf("out=%+v err=%v", out, err)
+	}
+	if fake.streamCalls != 1 || fake.calls != 1 {
+		t.Fatalf("fallback must run once: streamCalls=%d calls=%d", fake.streamCalls, fake.calls)
+	}
+	notice := false
+	for _, ev := range events {
+		if ev.Type == "notice" && strings.Contains(ev.Message, "网关没有流式返回") {
+			notice = true
+		}
+	}
+	if !notice {
+		t.Fatalf("missing fallback notice: %+v", events)
+	}
+	r, err := st.ReportByUserDate(context.Background(), u.ID, "2026-12-11")
+	if err != nil || r.Status != store.ReportStatusSuccess {
+		t.Fatalf("fallback report not saved: %+v err=%v", r, err)
+	}
+}
+
+func TestGenerateStreamHeaderTimeoutFallbackFailure(t *testing.T) {
+	st := newGenStore(t)
+	u, _, _, loc := seedReportUser(t, st, 12)
+	now := time.Date(2026, 12, 11, 20, 0, 0, 0, loc)
+	fake := &fallbackAI{streamErr: timeoutError{}, completeErr: context.DeadlineExceeded}
+	gen := NewGenerator(st, fake, loc, func() time.Time { return now })
+	out, err := gen.GenerateUserDate(context.Background(), u.ID, reportDate(loc), Options{
+		Trigger: TriggerManual, Cutoff: now, OnEvent: func(StreamEvent) {},
+	})
+	if err != nil || out.Status != store.ReportStatusTimeout {
+		t.Fatalf("out=%+v err=%v", out, err)
+	}
+	if fake.streamCalls != 1 || fake.calls != 1 {
+		t.Fatalf("streamCalls=%d calls=%d", fake.streamCalls, fake.calls)
+	}
+	r, err := st.ReportByUserDate(context.Background(), u.ID, "2026-12-11")
+	if err != nil || r.Status != store.ReportStatusTimeout {
+		t.Fatalf("fallback failure should record timeout: %+v err=%v", r, err)
+	}
+}
+
+func TestGenerateStreamNoFallbackAfterBytes(t *testing.T) {
+	st := newGenStore(t)
+	u, _, _, loc := seedReportUser(t, st, 12)
+	now := time.Date(2026, 12, 11, 20, 0, 0, 0, loc)
+	fake := &partialTimeoutAI{delta: "abc", err: timeoutError{}}
+	gen := NewGenerator(st, fake, loc, func() time.Time { return now })
+	var events []StreamEvent
+	out, err := gen.GenerateUserDate(context.Background(), u.ID, reportDate(loc), Options{
+		Trigger: TriggerManual, Cutoff: now,
+		OnEvent: func(ev StreamEvent) { events = append(events, ev) },
+	})
+	if err != nil || out.Status != store.ReportStatusTimeout {
+		t.Fatalf("out=%+v err=%v", out, err)
+	}
+	if fake.calls != 0 {
+		t.Fatalf("partial stream must not fall back: complete calls=%d", fake.calls)
+	}
+	for _, ev := range events {
+		if ev.Type == "notice" {
+			t.Fatalf("unexpected notice after partial stream: %+v", ev)
+		}
+	}
+}
+
+func TestGenerateStreamCanceledLogsStage(t *testing.T) {
+	logs := captureReportLogs(t)
+	st := newGenStore(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	u, _, _, loc := seedReportUser(t, st, 12)
+	now := time.Date(2026, 12, 11, 20, 0, 0, 0, loc)
+	fake := &fakeAI{blockUntilDone: true, started: make(chan struct{}, 1)}
+	gen := NewGenerator(st, fake, loc, func() time.Time { return now })
+
+	done := make(chan struct{})
+	var genErr error
+	go func() {
+		_, genErr = gen.GenerateUserDate(ctx, u.ID, reportDate(loc), Options{
+			Trigger: TriggerManual, Cutoff: now, OnEvent: func(StreamEvent) {},
+		})
+		close(done)
+	}()
+	<-fake.started
+	cancel()
+	<-done
+	if !errors.Is(genErr, context.Canceled) {
+		t.Fatalf("err=%v", genErr)
+	}
+	fields := lastLogFields(t, logs)
+	if fields["stage"] != "canceled" || fields["level"] != "INFO" {
+		t.Fatalf("log fields=%v", fields)
+	}
+	if _, ok := fields["elapsed_ms"]; !ok {
+		t.Fatalf("missing elapsed_ms: %v", fields)
 	}
 }
 
