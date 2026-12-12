@@ -239,7 +239,7 @@ func (s *Server) buildReportDetail(w http.ResponseWriter, r *http.Request, dateS
 		case store.ReportStatusRunning:
 			data.StatusMessage = "正在生成…"
 		default:
-			data.StatusMessage = "生成失败，系统会继续重试。"
+			data.StatusMessage = reportFailureReason(rep)
 		}
 	}
 	failure := hasReport && isReportFailureStatus(rep.Status)
@@ -247,7 +247,7 @@ func (s *Server) buildReportDetail(w http.ResponseWriter, r *http.Request, dateS
 	data.ShowGenerate = data.AIEnabled && (failure || (isToday && needsReport))
 	if data.ShowGenerate {
 		if failure {
-			data.GenerateLabel = "重新生成"
+			data.GenerateLabel = "重新生成报告"
 		} else {
 			data.GenerateLabel = "生成今天的报告"
 		}
@@ -329,10 +329,62 @@ func (s *Server) handleReportGenerate(w http.ResponseWriter, r *http.Request) {
 		data.Notice = fmt.Sprintf(
 			"分析超时了，已等待 %d 秒。可以把 AI_REQUEST_TIMEOUT 调大后重试。",
 			int(time.Since(started).Seconds()))
+	} else if msg := aiStatusMessage(out.AIStatusCode); msg != "" {
+		data.Notice = msg
 	} else {
 		data.Notice = "分析失败了，请再试一次。"
 	}
 	s.renderReportDetail(w, r, data)
+}
+
+// aiStatusMessage turns an upstream AI status into actionable text for the
+// page. Raw status codes stay in server logs; no response body or key is
+// rendered.
+func aiStatusMessage(code int) string {
+	switch code {
+	case http.StatusNotFound:
+		return "AI 接口地址可能缺少 /v1，请检查 AI_BASE_URL。"
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return "AI key 无效或无权限，请检查 AI_API_KEY。"
+	case http.StatusTooManyRequests:
+		return "AI 服务限流，稍后重试。"
+	}
+	return ""
+}
+
+// reportFailureMessage is the browser-visible text for a handled failure.
+func reportFailureMessage(out report.Outcome) string {
+	if msg := aiStatusMessage(out.AIStatusCode); msg != "" {
+		return msg
+	}
+	return "分析失败了，请再试一次。"
+}
+
+// aiStatusFromText extracts a known upstream status from a stored failure
+// text (for example "ai: service returned status 404"). Unknown text yields 0.
+func aiStatusFromText(text string) int {
+	for _, code := range []int{
+		http.StatusNotFound, http.StatusUnauthorized,
+		http.StatusForbidden, http.StatusTooManyRequests,
+	} {
+		if strings.Contains(text, "status "+strconv.Itoa(code)) {
+			return code
+		}
+	}
+	return 0
+}
+
+// reportFailureReason is the readable reason shown on a failed report page.
+// Only known upstream statuses are mapped; the stored error text is never
+// rendered verbatim.
+func reportFailureReason(rep store.Report) string {
+	if code := aiStatusFromText(rep.LastError); code != 0 {
+		return aiStatusMessage(code)
+	}
+	if rep.Status == store.ReportStatusTimeout || rep.LastAttemptStatus == store.ReportStatusTimeout {
+		return "分析超时了，请稍后重新生成报告。"
+	}
+	return "分析失败了，请重新生成报告。"
 }
 
 // streamReport writes NDJSON events as the report is generated. Model output is
@@ -365,7 +417,7 @@ func (s *Server) streamReport(w http.ResponseWriter, r *http.Request, dateStr st
 	elapsedSeconds := int(time.Since(started).Seconds())
 	switch {
 	case err != nil:
-		write(report.StreamEvent{Type: "error", Message: "分析失败了，请再试一次。"})
+		write(report.StreamEvent{Type: "error", Message: reportFailureMessage(out)})
 	case out.Status == store.ReportStatusSuccess:
 		// The transaction is committed by now, so the client may navigate.
 		write(report.StreamEvent{Type: "done", Redirect: "/reports/" + dateStr})
@@ -375,7 +427,7 @@ func (s *Server) streamReport(w http.ResponseWriter, r *http.Request, dateStr st
 		write(report.StreamEvent{Type: "error", Message: fmt.Sprintf(
 			"分析超时了，已等待 %d 秒。可以把 AI_STREAM_IDLE_TIMEOUT 或 AI_STREAM_TOTAL_TIMEOUT 调大后重试。", elapsedSeconds)})
 	default:
-		write(report.StreamEvent{Type: "error", Message: "分析失败了，请再试一次。"})
+		write(report.StreamEvent{Type: "error", Message: reportFailureMessage(out)})
 	}
 }
 

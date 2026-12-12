@@ -406,6 +406,51 @@ func TestGenerateContextCanceledDoesNotRecordFailure(t *testing.T) {
 	}
 }
 
+func TestGenerateAIStatusCode(t *testing.T) {
+	for _, code := range []int{404, 401, 429} {
+		st := newGenStore(t)
+		u, _, _, loc := seedReportUser(t, st, 12)
+		fake := &fakeAI{fn: func(string, string) (string, error) {
+			return "", &ai.StatusError{Code: code}
+		}}
+		now := time.Date(2026, 12, 11, 23, 0, 0, 0, loc)
+		gen := NewGenerator(st, fake, loc, func() time.Time { return now })
+		gen.retryDelay = time.Millisecond
+		out, err := gen.GenerateUserDate(context.Background(), u.ID, reportDate(loc), Options{Trigger: TriggerScheduled})
+		if err != nil || out.Status != store.ReportStatusModelError || out.AIStatusCode != code {
+			t.Fatalf("code %d: out=%+v err=%v", code, out, err)
+		}
+	}
+}
+
+func TestGenerateStatusErrorLogsCode(t *testing.T) {
+	for _, code := range []int{404, 401, 429} {
+		logs := captureReportLogs(t)
+		st := newGenStore(t)
+		u, _, _, loc := seedReportUser(t, st, 12)
+		fake := &fakeAI{fn: func(string, string) (string, error) {
+			return "", &ai.StatusError{Code: code}
+		}}
+		now := time.Date(2026, 12, 11, 23, 0, 0, 0, loc)
+		gen := NewGenerator(st, fake, loc, func() time.Time { return now })
+		gen.retryDelay = time.Millisecond
+		if _, err := gen.GenerateUserDate(context.Background(), u.ID, reportDate(loc), Options{Trigger: TriggerScheduled}); err != nil {
+			t.Fatal(err)
+		}
+		fields := lastLogFields(t, logs)
+		if fields["status_code"] != float64(code) {
+			t.Fatalf("code %d: log fields=%v", code, fields)
+		}
+		wantAttempt := float64(1)
+		if code == 429 {
+			wantAttempt = 2
+		}
+		if fields["attempt"] != wantAttempt {
+			t.Fatalf("code %d: attempt=%v", code, fields["attempt"])
+		}
+	}
+}
+
 func TestGenerateCanceledKeepsExistingSuccess(t *testing.T) {
 	st := newGenStore(t)
 	ctx, cancel := context.WithCancel(context.Background())

@@ -19,8 +19,8 @@
          data-stream-url="/reports/{{.Date}}/generate"
          data-done-url="/reports/{{.Date}}"
          data-autostart="{{if .Autostart}}1{{else}}0{{end}}">
-  <p id="report-live-status">系统正在分析今天的学习情况，请稍后……</p>
-  <p id="report-live-hint" class="muted-text">仍在分析中，通常需要 20–60 秒。</p>
+  <p id="report-live-status"{{if not .Autostart}} hidden{{end}}>系统正在分析今天的学习情况，请稍后……</p>
+  <p id="report-live-hint" class="muted-text"{{if not .Autostart}} hidden{{end}}>仍在分析中，通常需要 20–60 秒。</p>
   <p id="report-live-elapsed" class="muted-text" hidden></p>
   <div id="report-live-fields" hidden>
     <p class="report-live-score">得分 <strong id="report-live-score"></strong></p>

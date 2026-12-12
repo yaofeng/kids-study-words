@@ -240,6 +240,39 @@ func TestRunOnceSkipsManualReportWithoutNewAnswers(t *testing.T) {
 	}
 }
 
+func TestRunOnceDoesNotRetryFailedDates(t *testing.T) {
+	st := newGenStore(t)
+	loc := time.FixedZone("CST", 8*3600)
+	ctx := context.Background()
+	u, nb, words := newSchedUser(t, st, loc, 12)
+	answerOn(t, st, nb, words, 12, time.Date(2026, 12, 9, 10, 0, 0, 0, loc))
+	answerOn(t, st, nb, words, 12, time.Date(2026, 12, 11, 10, 0, 0, 0, loc))
+	old := time.Date(2026, 12, 9, 23, 0, 0, 0, loc)
+	if err := st.SaveReportFailure(ctx, store.FailureParams{
+		UserID: u.ID, ReportDate: "2026-12-09", Status: store.ReportStatusParseError,
+		LastError: "old failure", CutoffAt: old, Trigger: store.ReportTriggerScheduled, Now: old,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeAI{}
+	now := time.Date(2026, 12, 11, 23, 0, 0, 0, loc)
+	sched := testScheduler(t, st, fake, loc, now)
+	if err := sched.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if fake.callCount() != 1 {
+		t.Fatalf("failed date must not be retried automatically, calls=%d", fake.callCount())
+	}
+	r, err := st.ReportByUserDate(ctx, u.ID, "2026-12-09")
+	if err != nil || r.Status != store.ReportStatusParseError || r.LastError != "old failure" {
+		t.Fatalf("failed row changed: %+v err=%v", r, err)
+	}
+	r, err = st.ReportByUserDate(ctx, u.ID, "2026-12-11")
+	if err != nil || r.Status != store.ReportStatusSuccess {
+		t.Fatalf("missing date should still generate: %+v err=%v", r, err)
+	}
+}
+
 func TestRunOnceUsesNonStreaming(t *testing.T) {
 	st := newGenStore(t)
 	loc := time.FixedZone("CST", 8*3600)
