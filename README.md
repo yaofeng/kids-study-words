@@ -97,7 +97,7 @@ docker compose up -d --build
 | `AI_API_KEY` | 空 | AI key |
 | `AI_MODEL` | 空 | AI 模型名 |
 | `AI_REQUEST_TIMEOUT` | `90s` | 非流式报告请求的总超时 |
-| `AI_STREAM_HEADER_TIMEOUT` | `30s` | 流式报告等待响应头的超时 |
+| `AI_STREAM_HEADER_TIMEOUT` | `120s` | 流式报告等待响应头的超时（超时后自动降级为一次性生成） |
 | `AI_STREAM_IDLE_TIMEOUT` | `120s` | 流式报告两次 chunk 之间的最大空闲 |
 | `AI_STREAM_TOTAL_TIMEOUT` | `10m` | 单次流式报告的总时长上限 |
 

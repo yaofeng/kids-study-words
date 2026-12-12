@@ -375,6 +375,9 @@ function startReportStream(url, force) {
         if (item) item.reason.textContent += ev.text;
         break;
       }
+      case 'notice':
+        if (status) status.textContent = ev.message;
+        break;
       case 'reset':
         if (comment) comment.textContent = '';
         if (nextStep) nextStep.textContent = '';

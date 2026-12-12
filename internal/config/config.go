@@ -32,7 +32,7 @@ type Config struct {
 // document; slow or reasoning models may need AI_STREAM_TOTAL_TIMEOUT raised.
 const (
 	defaultAIRequestTimeout      = 90 * time.Second
-	defaultAIStreamHeaderTimeout = 30 * time.Second
+	defaultAIStreamHeaderTimeout = 120 * time.Second
 	defaultAIStreamIdleTimeout   = 120 * time.Second
 	defaultAIStreamTotalTimeout  = 10 * time.Minute
 )

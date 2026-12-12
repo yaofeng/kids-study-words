@@ -15,6 +15,12 @@ func TestComposePassesAITimeoutEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !strings.Contains(string(compose), "AI_STREAM_HEADER_TIMEOUT: ${AI_STREAM_HEADER_TIMEOUT:-120s}") {
+		t.Error("docker-compose.yml should default AI_STREAM_HEADER_TIMEOUT to 120s")
+	}
+	if !strings.Contains(string(envExample), "AI_STREAM_HEADER_TIMEOUT=120s") {
+		t.Error(".env.example should document the 120s header timeout default")
+	}
 	for _, key := range []string{
 		"AI_REQUEST_TIMEOUT",
 		"AI_STREAM_HEADER_TIMEOUT",

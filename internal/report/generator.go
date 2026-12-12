@@ -211,29 +211,8 @@ func (g *Generator) GenerateUserDate(ctx context.Context, userID int64, date tim
 	streaming := opts.OnEvent != nil && opts.Trigger == TriggerManual
 	if streaming {
 		raw, emitted, err := g.streamComplete(ctx, userPrompt, in, opts.OnEvent)
-		if err != nil {
-			if ctx.Err() != nil {
-				return Outcome{Status: StatusCanceled, ReportDate: dateStr}, ctx.Err()
-			}
-			if emitted {
-				opts.OnEvent(StreamEvent{Type: "reset"})
-			}
-			if isNoRepairStreamError(err) {
-				return g.recordError(ctx, userID, dateStr, cutoff, opts.Trigger, err)
-			}
-			// Interrupted stream: the accumulated JSON is incomplete, so treat
-			// it as a parse failure and repair with one non-stream call.
-			raw, err = g.complete(ctx, SystemPrompt, userPrompt+"\n\n"+RepairInstruction)
-			if err != nil {
-				return g.recordError(ctx, userID, dateStr, cutoff, opts.Trigger, err)
-			}
-			var parseErr error
-			result, parseErr = ParseResult([]byte(raw), in)
-			if parseErr != nil {
-				return g.recordFailure(ctx, userID, dateStr, cutoff, opts.Trigger,
-					store.ReportStatusParseError, parseErr)
-			}
-		} else {
+		switch {
+		case err == nil:
 			var parseErr error
 			result, parseErr = ParseResult([]byte(raw), in)
 			if parseErr != nil {
@@ -250,25 +229,57 @@ func (g *Generator) GenerateUserDate(ctx context.Context, userID int64, date tim
 						store.ReportStatusParseError, parseErr)
 				}
 			}
+		case ctx.Err() != nil:
+			return Outcome{Status: StatusCanceled, ReportDate: dateStr}, ctx.Err()
+		default:
+			if emitted {
+				opts.OnEvent(StreamEvent{Type: "reset"})
+			}
+			if streamFailureStage(err) == "header" && raw == "" && !emitted {
+				// The gateway never sent response headers or any byte. Degrade
+				// once to a non-streaming request so the user still gets a
+				// report; the stream may simply be buffered upstream.
+				opts.OnEvent(StreamEvent{
+					Type:    "notice",
+					Message: "网关没有流式返回，已改用一次性生成，请稍候…",
+				})
+				res, failure, fallbackErr := g.generateNonStreamResult(ctx, userPrompt, in)
+				if fallbackErr != nil {
+					return Outcome{Status: StatusCanceled, ReportDate: dateStr}, fallbackErr
+				}
+				if failure != nil {
+					// A failed fallback keeps the original header-timeout status.
+					failure.status = store.ReportStatusTimeout
+					return g.recordGenerationFailure(ctx, userID, dateStr, cutoff, opts.Trigger, failure)
+				}
+				result = res
+			} else if isNoRepairStreamError(err) {
+				return g.recordError(ctx, userID, dateStr, cutoff, opts.Trigger, err)
+			} else {
+				// Interrupted stream: the accumulated JSON is incomplete, so
+				// treat it as a parse failure and repair with one non-streaming
+				// call.
+				raw, err = g.complete(ctx, SystemPrompt, userPrompt+"\n\n"+RepairInstruction)
+				if err != nil {
+					return g.recordError(ctx, userID, dateStr, cutoff, opts.Trigger, err)
+				}
+				var parseErr error
+				result, parseErr = ParseResult([]byte(raw), in)
+				if parseErr != nil {
+					return g.recordFailure(ctx, userID, dateStr, cutoff, opts.Trigger,
+						store.ReportStatusParseError, parseErr)
+				}
+			}
 		}
 	} else {
-		raw, err := g.complete(ctx, SystemPrompt, userPrompt)
+		res, failure, err := g.generateNonStreamResult(ctx, userPrompt, in)
 		if err != nil {
-			return g.recordError(ctx, userID, dateStr, cutoff, opts.Trigger, err)
+			return Outcome{Status: StatusCanceled, ReportDate: dateStr}, err
 		}
-		var parseErr error
-		result, parseErr = ParseResult([]byte(raw), in)
-		if parseErr != nil {
-			raw, err = g.complete(ctx, SystemPrompt, userPrompt+"\n\n"+RepairInstruction)
-			if err != nil {
-				return g.recordError(ctx, userID, dateStr, cutoff, opts.Trigger, err)
-			}
-			result, parseErr = ParseResult([]byte(raw), in)
-			if parseErr != nil {
-				return g.recordFailure(ctx, userID, dateStr, cutoff, opts.Trigger,
-					store.ReportStatusParseError, parseErr)
-			}
+		if failure != nil {
+			return g.recordGenerationFailure(ctx, userID, dateStr, cutoff, opts.Trigger, failure)
 		}
+		result = res
 	}
 
 	payload, err := json.Marshal(BuildPayload(data))
@@ -390,6 +401,7 @@ func (g *Generator) streamComplete(ctx context.Context, userPrompt string, in In
 		select {
 		case <-time.After(g.retryDelay):
 		case <-ctx.Done():
+			g.logAICanceled("stream", time.Since(attemptStart))
 			return raw.String(), emitted, ctx.Err()
 		}
 		attempt++
@@ -402,7 +414,9 @@ func (g *Generator) streamComplete(ctx context.Context, userPrompt string, in In
 		err = call(extractor)
 	}
 	if err != nil {
-		if ctx.Err() == nil {
+		if ctx.Err() != nil {
+			g.logAICanceled("stream", time.Since(attemptStart))
+		} else {
 			g.logAIFailure("stream", streamFailureStage(err), time.Since(attemptStart),
 				len(raw.String()), attempt, err)
 		}
@@ -442,35 +456,99 @@ func (g *Generator) complete(ctx context.Context, system, user string) (string, 
 		select {
 		case <-time.After(g.retryDelay):
 		case <-ctx.Done():
+			g.logAICanceled("complete", time.Since(start))
 			return "", ctx.Err()
 		}
 		attempt++
 		start = time.Now()
 		raw, err = call()
 	}
-	if err != nil && ctx.Err() == nil {
-		g.logAIFailure("complete", requestFailureStage(err), time.Since(start), len(raw), attempt, err)
+	if err != nil {
+		if ctx.Err() != nil {
+			g.logAICanceled("complete", time.Since(start))
+		} else {
+			g.logAIFailure("complete", requestFailureStage(err), time.Since(start), len(raw), attempt, err)
+		}
 	}
 	return raw, err
+}
+
+// logAICanceled records an externally canceled request (for example the
+// browser closing the page). It is not a model failure and writes no report
+// status.
+func (g *Generator) logAICanceled(op string, elapsed time.Duration) {
+	slog.Info("report: AI request canceled",
+		"op", op,
+		"stage", "canceled",
+		"elapsed_ms", elapsed.Milliseconds(),
+	)
+}
+
+// generationFailure is a classified non-streaming failure.
+type generationFailure struct {
+	status string
+	cause  error
+}
+
+// aiFailureStatus classifies transport errors as a timeout or a model error.
+func aiFailureStatus(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ai.ErrStreamIdle) {
+		return store.ReportStatusTimeout
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return store.ReportStatusTimeout
+	}
+	return store.ReportStatusModelError
+}
+
+// generateNonStreamResult runs the non-streaming pipeline: Complete, strict
+// parse, and one repair when parsing fails. ctx cancellation is returned as
+// err; model failures come back as a generationFailure.
+func (g *Generator) generateNonStreamResult(ctx context.Context, userPrompt string, in Input) (Result, *generationFailure, error) {
+	raw, err := g.complete(ctx, SystemPrompt, userPrompt)
+	if err != nil {
+		if ctx.Err() != nil {
+			return Result{}, nil, ctx.Err()
+		}
+		return Result{}, &generationFailure{status: aiFailureStatus(err), cause: err}, nil
+	}
+	result, parseErr := ParseResult([]byte(raw), in)
+	if parseErr != nil {
+		raw, err = g.complete(ctx, SystemPrompt, userPrompt+"\n\n"+RepairInstruction)
+		if err != nil {
+			if ctx.Err() != nil {
+				return Result{}, nil, ctx.Err()
+			}
+			return Result{}, &generationFailure{status: aiFailureStatus(err), cause: err}, nil
+		}
+		result, parseErr = ParseResult([]byte(raw), in)
+		if parseErr != nil {
+			return Result{}, &generationFailure{status: store.ReportStatusParseError, cause: parseErr}, nil
+		}
+	}
+	return result, nil, nil
+}
+
+// recordGenerationFailure writes a classified failure and keeps the upstream
+// status code on the Outcome for browser messaging.
+func (g *Generator) recordGenerationFailure(ctx context.Context, userID int64, dateStr string,
+	cutoff time.Time, trigger Trigger, f *generationFailure) (Outcome, error) {
+	out, err := g.recordFailure(ctx, userID, dateStr, cutoff, trigger, f.status, f.cause)
+	if err == nil {
+		var statusErr *ai.StatusError
+		if errors.As(f.cause, &statusErr) {
+			out.AIStatusCode = statusErr.Code
+		}
+	}
+	return out, err
 }
 
 // recordError classifies an AI/transport error and records the failure.
 func (g *Generator) recordError(ctx context.Context, userID int64, dateStr string, cutoff time.Time,
 	trigger Trigger, cause error) (Outcome, error) {
-	status := store.ReportStatusModelError
-	var netErr net.Error
-	if errors.Is(cause, context.DeadlineExceeded) || errors.Is(cause, ai.ErrStreamIdle) ||
-		(errors.As(cause, &netErr) && netErr.Timeout()) {
-		status = store.ReportStatusTimeout
-	}
-	out, err := g.recordFailure(ctx, userID, dateStr, cutoff, trigger, status, cause)
-	if err == nil {
-		var statusErr *ai.StatusError
-		if errors.As(cause, &statusErr) {
-			out.AIStatusCode = statusErr.Code
-		}
-	}
-	return out, err
+	return g.recordGenerationFailure(ctx, userID, dateStr, cutoff, trigger,
+		&generationFailure{status: aiFailureStatus(cause), cause: cause})
 }
 
 func (g *Generator) recordFailure(ctx context.Context, userID int64, dateStr string, cutoff time.Time,
