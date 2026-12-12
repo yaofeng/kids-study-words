@@ -33,8 +33,8 @@ type Config struct {
 const (
 	defaultAIRequestTimeout      = 90 * time.Second
 	defaultAIStreamHeaderTimeout = 30 * time.Second
-	defaultAIStreamIdleTimeout   = 65 * time.Second
-	defaultAIStreamTotalTimeout  = 5 * time.Minute
+	defaultAIStreamIdleTimeout   = 120 * time.Second
+	defaultAIStreamTotalTimeout  = 10 * time.Minute
 )
 
 // Load reads configuration through getenv, applying defaults. An invalid TZ,

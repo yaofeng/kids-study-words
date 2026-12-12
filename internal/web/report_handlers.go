@@ -296,6 +296,7 @@ func (s *Server) handleReportGenerate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	started := time.Now()
 	out, err := s.reportGen.GenerateUserDate(r.Context(), currentUser(r).ID, date, report.Options{
 		Trigger: report.TriggerManual,
 		Cutoff:  now,
@@ -324,6 +325,10 @@ func (s *Server) handleReportGenerate(w http.ResponseWriter, r *http.Request) {
 		data.GoRecall = true
 		data.ShowGenerate = false
 		data.Live = false
+	} else if err == nil && out.Status == store.ReportStatusTimeout {
+		data.Notice = fmt.Sprintf(
+			"分析超时了，已等待 %d 秒。可以把 AI_REQUEST_TIMEOUT 调大后重试。",
+			int(time.Since(started).Seconds()))
 	} else {
 		data.Notice = "分析失败了，请再试一次。"
 	}
@@ -347,6 +352,7 @@ func (s *Server) streamReport(w http.ResponseWriter, r *http.Request, dateStr st
 		}
 	}
 
+	started := time.Now()
 	out, err := s.reportGen.GenerateUserDate(r.Context(), currentUser(r).ID, date, report.Options{
 		Trigger: report.TriggerManual,
 		Cutoff:  now,
@@ -356,6 +362,7 @@ func (s *Server) streamReport(w http.ResponseWriter, r *http.Request, dateStr st
 	if r.Context().Err() != nil {
 		return
 	}
+	elapsedSeconds := int(time.Since(started).Seconds())
 	switch {
 	case err != nil:
 		write(report.StreamEvent{Type: "error", Message: "分析失败了，请再试一次。"})
@@ -364,6 +371,9 @@ func (s *Server) streamReport(w http.ResponseWriter, r *http.Request, dateStr st
 		write(report.StreamEvent{Type: "done", Redirect: "/reports/" + dateStr})
 	case out.Status == "insufficient":
 		write(report.StreamEvent{Type: "insufficient", DistinctWords: out.DistinctWords, RequiredWords: out.RequiredWords})
+	case out.Status == store.ReportStatusTimeout:
+		write(report.StreamEvent{Type: "error", Message: fmt.Sprintf(
+			"分析超时了，已等待 %d 秒。可以把 AI_STREAM_IDLE_TIMEOUT 或 AI_STREAM_TOTAL_TIMEOUT 调大后重试。", elapsedSeconds)})
 	default:
 		write(report.StreamEvent{Type: "error", Message: "分析失败了，请再试一次。"})
 	}

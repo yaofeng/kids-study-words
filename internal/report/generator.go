@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"strings"
 	"time"
@@ -307,12 +308,59 @@ func (g *Generator) GenerateUserDate(ctx context.Context, userID int64, date tim
 	return Outcome{Status: store.ReportStatusSuccess, ReportDate: dateStr}, nil
 }
 
+// logAIFailure records one failed AI attempt with the stage, elapsed time,
+// bytes received and attempt number, so operators can tell header, idle and
+// total timeouts apart from docker logs. Prompts, headers, and credentials are
+// never logged.
+func (g *Generator) logAIFailure(op, stage string, elapsed time.Duration, bytes, attempt int, err error) {
+	slog.Error("report: AI request failed",
+		"op", op,
+		"stage", stage,
+		"elapsed_ms", elapsed.Milliseconds(),
+		"bytes", bytes,
+		"attempt", attempt,
+		"err", err,
+	)
+}
+
+// streamFailureStage classifies a streaming failure: an idle watchdog error,
+// the generator's total-timeout context, or a transport timeout while waiting
+// for the response headers.
+func streamFailureStage(err error) string {
+	switch {
+	case errors.Is(err, ai.ErrStreamIdle):
+		return "idle"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "total"
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return "header"
+	}
+	return "request"
+}
+
+// requestFailureStage classifies a non-streaming failure. Transport timeouts
+// here count against the whole request.
+func requestFailureStage(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "total"
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return "total"
+	}
+	return "request"
+}
+
 // streamComplete runs the streaming request, feeding only parsed field events
 // to emit. A retryable status is retried once only while nothing was emitted;
 // the caller handles a broken or invalid stream.
 func (g *Generator) streamComplete(ctx context.Context, userPrompt string, in Input, emit func(StreamEvent)) (string, bool, error) {
 	var raw strings.Builder
 	emitted := false
+	attempt := 1
+	attemptStart := time.Now()
 	extractor := NewFieldExtractor(CandidateIndex(in), NotebookNames(in), func(ev StreamEvent) {
 		emitted = true
 		emit(ev)
@@ -335,6 +383,8 @@ func (g *Generator) streamComplete(ctx context.Context, userPrompt string, in In
 		case <-ctx.Done():
 			return raw.String(), emitted, ctx.Err()
 		}
+		attempt++
+		attemptStart = time.Now()
 		raw.Reset()
 		extractor = NewFieldExtractor(CandidateIndex(in), NotebookNames(in), func(ev StreamEvent) {
 			emitted = true
@@ -343,6 +393,10 @@ func (g *Generator) streamComplete(ctx context.Context, userPrompt string, in In
 		err = call(extractor)
 	}
 	if err != nil {
+		if ctx.Err() == nil {
+			g.logAIFailure("stream", streamFailureStage(err), time.Since(attemptStart),
+				len(raw.String()), attempt, err)
+		}
 		return raw.String(), emitted, err
 	}
 	extractor.Close()
@@ -350,13 +404,14 @@ func (g *Generator) streamComplete(ctx context.Context, userPrompt string, in In
 }
 
 // isNoRepairStreamError reports errors that should not trigger a repair call:
-// model status errors and timeouts. A broken stream, by contrast, is repaired.
+// model status errors, idle timeouts and timeouts. A broken stream, by
+// contrast, is repaired.
 func isNoRepairStreamError(err error) bool {
 	var se *ai.StatusError
 	if errors.As(err, &se) {
 		return true
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, ai.ErrStreamIdle) || errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
 	var netErr net.Error
@@ -365,6 +420,8 @@ func isNoRepairStreamError(err error) bool {
 
 // complete runs one non-streaming request, retrying a retryable status once.
 func (g *Generator) complete(ctx context.Context, system, user string) (string, error) {
+	attempt := 1
+	start := time.Now()
 	call := func() (string, error) {
 		cctx, cancel := context.WithTimeout(ctx, g.requestTimeout)
 		defer cancel()
@@ -378,7 +435,12 @@ func (g *Generator) complete(ctx context.Context, system, user string) (string, 
 		case <-ctx.Done():
 			return "", ctx.Err()
 		}
+		attempt++
+		start = time.Now()
 		raw, err = call()
+	}
+	if err != nil && ctx.Err() == nil {
+		g.logAIFailure("complete", requestFailureStage(err), time.Since(start), len(raw), attempt, err)
 	}
 	return raw, err
 }

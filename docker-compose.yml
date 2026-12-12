@@ -14,6 +14,10 @@ services:
       AI_BASE_URL: ${AI_BASE_URL:-}
       AI_API_KEY: ${AI_API_KEY:-}
       AI_MODEL: ${AI_MODEL:-}
+      AI_REQUEST_TIMEOUT: ${AI_REQUEST_TIMEOUT:-}
+      AI_STREAM_HEADER_TIMEOUT: ${AI_STREAM_HEADER_TIMEOUT:-}
+      AI_STREAM_IDLE_TIMEOUT: ${AI_STREAM_IDLE_TIMEOUT:-}
+      AI_STREAM_TOTAL_TIMEOUT: ${AI_STREAM_TOTAL_TIMEOUT:-}
     volumes:
       - study-words-data:/data
     healthcheck:
