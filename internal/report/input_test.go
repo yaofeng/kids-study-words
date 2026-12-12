@@ -2,97 +2,11 @@ package report
 
 import (
 	"encoding/json"
-	"reflect"
 	"testing"
 	"time"
 
 	"github.com/yaofeng/kids-study-words/internal/store"
 )
-
-func TestBuildInputTruncatesDeterministically(t *testing.T) {
-	// 4 个生词本，各 100 个候选；总上限 300 -> 轮转各 75
-	var data store.ReportData
-	for nb := int64(1); nb <= 4; nb++ {
-		for i := 0; i < 100; i++ {
-			data.Candidates = append(data.Candidates, store.ReportCandidate{
-				WordID: nb*1000 + int64(i), NotebookID: nb, Word: "w", Proficiency: 5,
-				AnswerCountToday: 1,
-			})
-		}
-	}
-	got := BuildInput(data, time.UTC)
-	if len(got.CandidateWords) != 300 {
-		t.Fatalf("candidates=%d", len(got.CandidateWords))
-	}
-	per := map[int64]int{}
-	for _, c := range got.CandidateWords {
-		per[c.NotebookID]++
-	}
-	for nb, n := range per {
-		if n != 75 {
-			t.Fatalf("notebook %d has %d", nb, n)
-		}
-	}
-	if again := BuildInput(data, time.UTC); !reflect.DeepEqual(got, again) {
-		t.Fatal("must be deterministic")
-	}
-}
-
-func TestBuildInputPerNotebookCap(t *testing.T) {
-	var data store.ReportData
-	for i := 0; i < 150; i++ {
-		data.Candidates = append(data.Candidates, store.ReportCandidate{
-			WordID: int64(i + 1), NotebookID: 1, Word: "w", Proficiency: 5,
-			AnswerCountToday: i + 1,
-		})
-	}
-	got := BuildInput(data, time.UTC)
-	if len(got.CandidateWords) != CandidatePerNotebookCap {
-		t.Fatalf("candidates=%d", len(got.CandidateWords))
-	}
-	for _, c := range got.CandidateWords {
-		if c.WordID <= 50 {
-			t.Fatalf("low-priority word kept: %+v", c)
-		}
-	}
-}
-
-func TestBuildInputOmitsNotebooksBeyondFloorBudget(t *testing.T) {
-	var data store.ReportData
-	for nb := int64(1); nb <= 20; nb++ {
-		for i := 0; i < 30; i++ {
-			data.Candidates = append(data.Candidates, store.ReportCandidate{
-				WordID: nb*1000 + int64(i), NotebookID: nb, Word: "w", Proficiency: 5,
-				AnswerCountToday: int(nb),
-			})
-		}
-	}
-	got := BuildInput(data, time.UTC)
-	if len(got.Notebooks) != 15 {
-		t.Fatalf("notebooks=%d", len(got.Notebooks))
-	}
-	per := map[int64]int{}
-	for _, c := range got.CandidateWords {
-		per[c.NotebookID]++
-	}
-	if len(per) != 15 {
-		t.Fatalf("participating notebooks=%d", len(per))
-	}
-	for nb, n := range per {
-		if n != 20 {
-			t.Fatalf("notebook %d has %d", nb, n)
-		}
-		if nb <= 5 {
-			t.Fatalf("low-answer notebook %d should be omitted", nb)
-		}
-	}
-	names := NotebookNames(got)
-	for nb := int64(1); nb <= 5; nb++ {
-		if _, ok := names[nb]; ok {
-			t.Fatalf("omitted notebook %d should have no name entry", nb)
-		}
-	}
-}
 
 func TestBuildInputJSONShape(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
@@ -171,35 +85,62 @@ func TestBuildInputJSONShape(t *testing.T) {
 	}
 }
 
-func TestBuildPayloadLowProficiencyImproved(t *testing.T) {
+// TestBuildInputUnchangedByRefactor pins the legacy adapter's JSON byte for
+// byte against output captured before Payload and candidate selection moved
+// out of input.go. The expected string must never be regenerated from the
+// current implementation.
+func TestBuildInputUnchangedByRefactor(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
 	cutoff := time.Date(2026, 12, 11, 23, 0, 0, 0, loc)
-	data := store.ReportData{
-		Date:   "2026-12-11",
-		Cutoff: cutoff,
-		Stats:  store.ReportDailyStats{AnswerCount: 2, KnownCount: 1, UnknownCount: 1, DistinctWordCount: 2},
-		DailyLogs: []store.ReportAnswer{
-			{WordID: int64Ptr(1), NotebookID: int64Ptr(7), NotebookName: "Unit 3", Word: "apple",
-				Known: true, ProficiencyAtDayStart: 5, ProficiencyAfter: 6},
-			{WordID: int64Ptr(2), NotebookID: int64Ptr(7), NotebookName: "Unit 3", Word: "pear",
-				Known: false, ProficiencyAtDayStart: 6, ProficiencyAfter: 5},
-		},
-		Candidates: []store.ReportCandidate{
-			{WordID: 3, NotebookID: 7, Word: "cat", Proficiency: 5, ProficiencyAtDayStart: 5},
-		},
-		Trend: []store.ReportDayTrend{{Date: "2026-12-10", AnswerCount: 1}},
+	reviewed1 := time.Date(2026, 12, 8, 9, 0, 0, 0, loc)
+	reviewed2 := time.Date(2026, 12, 10, 20, 30, 0, 0, loc)
+	var data store.ReportData
+	data.UserID = 9
+	data.Date = "2026-12-11"
+	data.Cutoff = cutoff
+	data.Stats = store.ReportDailyStats{AnswerCount: 3, KnownCount: 2, UnknownCount: 1,
+		Accuracy: 0.6667, DistinctWordCount: 3}
+	data.DailyLogs = []store.ReportAnswer{
+		{WordID: int64Ptr(101), NotebookID: int64Ptr(7), NotebookName: "Unit 3", Word: "apple",
+			Known: true, ProficiencyAtDayStart: 5, ProficiencyAfter: 6, ReviewCount: 2,
+			ReviewedAt: cutoff.Add(-time.Hour)},
+		{NotebookName: "Unit 3", Word: " Banana ", Known: false, ProficiencyAtDayStart: 3,
+			ProficiencyAfter: 3, ReviewCount: 1, ReviewedAt: cutoff.Add(-2 * time.Hour)},
+		{WordID: int64Ptr(202), NotebookID: int64Ptr(8), NotebookName: "Unit 4", Word: "cat",
+			Known: true, ProficiencyAtDayStart: 4, ProficiencyAfter: 5, ReviewCount: 1,
+			ReviewedAt: cutoff.Add(-3 * time.Hour)},
 	}
-	p := BuildPayload(data)
-	if p.LowProficiencyImproved != 1 {
-		t.Fatalf("improved=%d", p.LowProficiencyImproved)
+	data.Trend = []store.ReportDayTrend{
+		{Date: "2026-12-10", AnswerCount: 5, KnownCount: 4, UnknownCount: 1, Accuracy: 0.8,
+			DistinctWordCount: 3, NewLearningSignalCount: 1},
+		{Date: "2026-12-09", AnswerCount: 2, KnownCount: 1, UnknownCount: 1, Accuracy: 0.5,
+			DistinctWordCount: 2},
 	}
-	if len(p.Notebooks) != 1 || p.Notebooks[0].Name != "Unit 3" ||
-		p.Notebooks[0].AnswerCount != 2 || p.Notebooks[0].DistinctWordCount != 2 {
-		t.Fatalf("notebooks=%+v", p.Notebooks)
+	data.Candidates = []store.ReportCandidate{
+		{WordID: 102, NotebookID: 7, Word: "pear", Translation: "梨", Proficiency: 5,
+			ProficiencyAtDayStart: 5, AnswerCountToday: 1},
+		{WordID: 101, NotebookID: 7, Word: "apple", Translation: "苹果", Proficiency: 6,
+			ProficiencyAtDayStart: 5, LastReviewedAt: &reviewed1, ReviewCount: 2, AnswerCountToday: 2,
+			KnownCountToday: 2, RecentlyLearned: true, IsExistingRecommendation: true},
+		{WordID: 205, NotebookID: 9, Word: "dog", Translation: "狗", Proficiency: 2,
+			ProficiencyAtDayStart: 2, LastReviewedAt: &reviewed2, ReviewCount: 4},
+		{WordID: 203, NotebookID: 8, Word: "cow", Translation: "牛", Proficiency: 8,
+			ProficiencyAtDayStart: 7, IsExistingRecommendation: true},
 	}
-	if len(p.Trend) != 1 || p.Trend[0].Date != "2026-12-10" {
-		t.Fatalf("trend=%+v", p.Trend)
+	data.Notebooks = []store.ReportNotebookData{
+		{NotebookID: 8, Name: "Unit 4", WordCount: 20,
+			Groups:                        []store.ReportGroupData{{GroupID: 81, Name: "农场", WordCount: 10, IsRecommended: true}},
+			ExistingRecommendationWordIDs: []int64{203}},
+		{NotebookID: 7, Name: "Unit 3", WordCount: 42,
+			Groups: []store.ReportGroupData{{GroupID: 71, Name: "水果", WordCount: 12}}},
+	}
+
+	raw, err := json.Marshal(BuildInput(data, loc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"schema_version":1,"report_date":"2026-12-11","report_cutoff_at":"2026-12-11T23:00:00+08:00","daily_stats":{"answer_count":3,"known_count":2,"unknown_count":1,"accuracy":0.6667,"distinct_word_count":3},"daily_answers":[{"word_id":101,"notebook_id":7,"notebook_name":"Unit 3","word":"apple","known":true,"proficiency_at_day_start":5,"proficiency_after":6,"review_count":2,"reviewed_at":"2026-12-11T22:00:00+08:00","new_learning_signal_today":true},{"word_id":null,"notebook_id":null,"notebook_name":"Unit 3","word":" Banana ","known":false,"proficiency_at_day_start":3,"proficiency_after":3,"review_count":1,"reviewed_at":"2026-12-11T21:00:00+08:00","new_learning_signal_today":false},{"word_id":202,"notebook_id":8,"notebook_name":"Unit 4","word":"cat","known":true,"proficiency_at_day_start":4,"proficiency_after":5,"review_count":1,"reviewed_at":"2026-12-11T20:00:00+08:00","new_learning_signal_today":false}],"notebooks":[{"notebook_id":7,"name":"Unit 3","word_count":42,"groups":[{"group_id":71,"name":"水果","word_count":12,"is_recommended":false}],"existing_recommendation_word_ids":[]},{"notebook_id":8,"name":"Unit 4","word_count":20,"groups":[{"group_id":81,"name":"农场","word_count":10,"is_recommended":true}],"existing_recommendation_word_ids":[203]},{"notebook_id":9,"name":"","word_count":0,"groups":[],"existing_recommendation_word_ids":[]}],"candidate_words":[{"word_id":101,"notebook_id":7,"word":"apple","translation":"苹果","proficiency":6,"last_reviewed_at":"2026-12-08T09:00:00+08:00","days_since_last_review":3,"review_count":2,"answer_count_today":2,"known_count_today":2,"unknown_count_today":0,"proficiency_change_today":1,"recently_learned":true,"is_existing_recommendation":true},{"word_id":102,"notebook_id":7,"word":"pear","translation":"梨","proficiency":5,"last_reviewed_at":null,"days_since_last_review":null,"review_count":0,"answer_count_today":1,"known_count_today":0,"unknown_count_today":0,"proficiency_change_today":0,"recently_learned":false,"is_existing_recommendation":false},{"word_id":203,"notebook_id":8,"word":"cow","translation":"牛","proficiency":8,"last_reviewed_at":null,"days_since_last_review":null,"review_count":0,"answer_count_today":0,"known_count_today":0,"unknown_count_today":0,"proficiency_change_today":1,"recently_learned":false,"is_existing_recommendation":true},{"word_id":205,"notebook_id":9,"word":"dog","translation":"狗","proficiency":2,"last_reviewed_at":"2026-12-10T20:30:00+08:00","days_since_last_review":1,"review_count":4,"answer_count_today":0,"known_count_today":0,"unknown_count_today":0,"proficiency_change_today":0,"recently_learned":false,"is_existing_recommendation":false}],"recent_7_day_trend":[{"date":"2026-12-10","answer_count":5,"known_count":4,"unknown_count":1,"accuracy":0.8,"distinct_word_count":3,"new_learning_signal_count":1},{"date":"2026-12-09","answer_count":2,"known_count":1,"unknown_count":1,"accuracy":0.5,"distinct_word_count":2,"new_learning_signal_count":0}]}`
+	if string(raw) != want {
+		t.Fatalf("BuildInput JSON changed:\n got: %s\nwant: %s", raw, want)
 	}
 }
-
-func int64Ptr(v int64) *int64 { return &v }

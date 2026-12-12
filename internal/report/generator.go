@@ -376,7 +376,7 @@ func (g *Generator) streamComplete(ctx context.Context, userPrompt string, in In
 	emitted := false
 	attempt := 1
 	attemptStart := time.Now()
-	extractor := NewFieldExtractor(CandidateIndex(in), NotebookNames(in), func(ev StreamEvent) {
+	extractor := NewFieldExtractor(candidateIndexFromInput(in), NotebookNames(in), func(ev StreamEvent) {
 		emitted = true
 		emit(ev)
 	})
@@ -402,7 +402,7 @@ func (g *Generator) streamComplete(ctx context.Context, userPrompt string, in In
 		attempt++
 		attemptStart = time.Now()
 		raw.Reset()
-		extractor = NewFieldExtractor(CandidateIndex(in), NotebookNames(in), func(ev StreamEvent) {
+		extractor = NewFieldExtractor(candidateIndexFromInput(in), NotebookNames(in), func(ev StreamEvent) {
 			emitted = true
 			emit(ev)
 		})
