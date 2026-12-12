@@ -51,6 +51,13 @@ var (
 	errWriteRequiresRun   = errors.New("report: write_report 需要在日报运行中调用")
 )
 
+// Text limits enforced by the write_report contract.
+const (
+	maxCommentRunes  = 180
+	maxNextStepRunes = 120
+	maxReasonRunes   = 50
+)
+
 // ValidateWriteReport rejects a submission that breaks the write_report
 // contract: score 0-100, newly-learned count within the answered-word count,
 // non-empty bounded text, and candidates that respect the per-notebook pick

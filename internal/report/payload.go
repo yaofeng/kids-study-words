@@ -1,6 +1,5 @@
-// Package report builds daily learning reports: cutoff-aware AI input,
-// prompt and output validation, streaming field extraction, generation and
-// scheduling.
+// Package report builds daily learning reports: cutoff-aware data access,
+// candidate selection, the analysis toolbox, run coordination and scheduling.
 package report
 
 import (
@@ -51,7 +50,7 @@ type NotebookStat struct {
 }
 
 // BuildPayload builds the chart snapshot stored with the report. It uses the
-// same stats and trend as BuildInput.
+// same stats and trend as the stored report data.
 func BuildPayload(data store.ReportData) Payload {
 	out := Payload{
 		DailyStats:             dailyStats(data.Stats),

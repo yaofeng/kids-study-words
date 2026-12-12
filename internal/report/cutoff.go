@@ -18,6 +18,10 @@ const (
 // produce a report.
 const MinDistinctWords = 10
 
+// ClaimLease is how long a running report row claim stays fresh before the UI
+// treats it as an interrupted generation.
+const ClaimLease = 5 * time.Minute
+
 var (
 	ErrAIDisabled = errors.New("report: AI is not configured")
 	ErrNotDue     = errors.New("report: report day cutoff has not passed")

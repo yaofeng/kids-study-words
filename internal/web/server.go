@@ -33,7 +33,6 @@ type Options struct {
 	Store        *store.Store
 	Dict         Dictionary
 	AI           ExampleAI
-	ReportGen    ReportGenerator
 	ReportAgent  ReportRunner
 	Location     *time.Location
 	Version      string
@@ -46,7 +45,6 @@ type Server struct {
 	store        *store.Store
 	dict         Dictionary
 	ai           ExampleAI
-	reportGen    ReportGenerator
 	reportAgent  ReportRunner
 	loc          *time.Location
 	version      string
@@ -91,7 +89,6 @@ func New(opts Options) (*Server, error) {
 		store:             opts.Store,
 		dict:              opts.Dict,
 		ai:                opts.AI,
-		reportGen:         opts.ReportGen,
 		reportAgent:       opts.ReportAgent,
 		loc:               opts.Location,
 		version:           opts.Version,

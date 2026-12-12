@@ -61,54 +61,6 @@ func TestLoadReadsEnv(t *testing.T) {
 	}
 }
 
-func TestLoadAITimeoutDefaults(t *testing.T) {
-	cfg, err := Load(func(string) string { return "" })
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.AIRequestTimeout != 90*time.Second ||
-		cfg.AIStreamHeaderTimeout != 120*time.Second ||
-		cfg.AIStreamIdleTimeout != 120*time.Second ||
-		cfg.AIStreamTotalTimeout != 10*time.Minute {
-		t.Fatalf("unexpected AI timeout defaults: %+v", cfg)
-	}
-}
-
-func TestLoadAITimeoutOverrides(t *testing.T) {
-	env := map[string]string{
-		"AI_REQUEST_TIMEOUT":       "2m",
-		"AI_STREAM_HEADER_TIMEOUT": "10s",
-		"AI_STREAM_IDLE_TIMEOUT":   "2m30s",
-		"AI_STREAM_TOTAL_TIMEOUT":  "10m",
-	}
-	cfg, err := Load(func(k string) string { return env[k] })
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.AIRequestTimeout != 2*time.Minute ||
-		cfg.AIStreamHeaderTimeout != 10*time.Second ||
-		cfg.AIStreamIdleTimeout != 150*time.Second ||
-		cfg.AIStreamTotalTimeout != 10*time.Minute {
-		t.Fatalf("overrides not applied: %+v", cfg)
-	}
-}
-
-func TestLoadRejectsBadAITimeout(t *testing.T) {
-	for _, key := range []string{
-		"AI_REQUEST_TIMEOUT", "AI_STREAM_HEADER_TIMEOUT",
-		"AI_STREAM_IDLE_TIMEOUT", "AI_STREAM_TOTAL_TIMEOUT",
-	} {
-		if _, err := Load(func(k string) string {
-			if k == key {
-				return "soon"
-			}
-			return ""
-		}); err == nil {
-			t.Fatalf("%s: expected error", key)
-		}
-	}
-}
-
 func TestLoadReportAgentDefaults(t *testing.T) {
 	cfg, err := Load(func(string) string { return "" })
 	if err != nil {

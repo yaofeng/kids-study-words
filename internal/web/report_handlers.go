@@ -16,12 +16,6 @@ import (
 	"github.com/yaofeng/kids-study-words/internal/store"
 )
 
-// ReportGenerator generates one user's daily report. A nil value means AI is
-// not configured and report generation is disabled.
-type ReportGenerator interface {
-	GenerateUserDate(ctx context.Context, userID int64, date time.Time, opts report.Options) (report.Outcome, error)
-}
-
 // ReportRunner is the agent-backed report run service behind the page's live
 // area and the run API. A nil value means AI is not configured.
 type ReportRunner interface {
@@ -60,9 +54,9 @@ func (v reportProcessView) DurationText() string {
 	return fmt.Sprintf("%d 分 %d 秒", seconds/60, seconds%60)
 }
 
-// reportsAIEnabled reports whether report generation is available.
+// reportsAIEnabled reports whether the report agent is configured.
 func (s *Server) reportsAIEnabled() bool {
-	return s.reportGen != nil || s.reportAgent != nil
+	return s.reportAgent != nil
 }
 
 // reportListItem is one row of the report history.
@@ -112,7 +106,6 @@ type reportDetailData struct {
 	HasReport              bool
 	ReportStatus           string
 	StatusMessage          string
-	AIEnabled              bool
 	AgentEnabled           bool
 	Updated                bool
 	UpdateFailed           bool
@@ -286,7 +279,6 @@ func (s *Server) buildReportDetail(w http.ResponseWriter, r *http.Request, dateS
 		Date:         dateStr,
 		Weekday:      s.Weekday(date),
 		HasReport:    hasReport,
-		AIEnabled:    s.reportsAIEnabled(),
 		AgentEnabled: s.reportAgent != nil,
 	}
 	runningFresh := false

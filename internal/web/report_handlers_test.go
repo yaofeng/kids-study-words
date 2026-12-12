@@ -7,29 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yaofeng/kids-study-words/internal/report"
 	"github.com/yaofeng/kids-study-words/internal/store"
 )
-
-// fakeReportGen satisfies ReportGenerator for handler tests.
-type fakeReportGen struct {
-	fn func(context.Context, int64, time.Time, report.Options) (report.Outcome, error)
-}
-
-func (f fakeReportGen) GenerateUserDate(ctx context.Context, userID int64, date time.Time, opts report.Options) (report.Outcome, error) {
-	if f.fn != nil {
-		return f.fn(ctx, userID, date, opts)
-	}
-	return report.Outcome{Status: store.ReportStatusSuccess}, nil
-}
-
-// newAuthedTestClientWithReportGen enables reports for the test server.
-func newAuthedTestClientWithReportGen(t *testing.T) *testClient {
-	t.Helper()
-	return newAuthedTestClientWithOptions(t, func(o *Options) {
-		o.ReportGen = fakeReportGen{}
-	})
-}
 
 func saveTestReport(t *testing.T, tc *testClient, date string, score, newly, revision int, payload []byte, recs []store.ReportRecommendationWrite) store.Report {
 	t.Helper()
@@ -57,7 +36,7 @@ func saveTestReport(t *testing.T, tc *testClient, date string, score, newly, rev
 }
 
 func TestReportsPageShowsAIDisabledNotice(t *testing.T) {
-	tc := newAuthedTestClient(t) // ReportGen == nil
+	tc := newAuthedTestClient(t) // no report agent
 	body := tc.get("/reports").Body.String()
 	if !strings.Contains(body, "学习报告需要配置 AI 后才能启用。") {
 		t.Fatalf("missing notice: %s", body)
@@ -65,7 +44,7 @@ func TestReportsPageShowsAIDisabledNotice(t *testing.T) {
 }
 
 func TestReportDetailRendersScoreAndRecommendations(t *testing.T) {
-	tc := newAuthedTestClientWithReportGen(t) // fake ReportGen, reportsAIEnabled()=true
+	tc := newRunnerClient(t, &fakeReportRunner{}) // report agent enabled
 	w := tc.seedWord(tc.notebook.ID, "apple", "苹果")
 	cutoff := time.Date(2026, 12, 11, 15, 0, 0, 0, time.UTC)
 	if err := tc.store.SaveReport(context.Background(), store.SaveReportParams{
@@ -86,7 +65,7 @@ func TestReportDetailRendersScoreAndRecommendations(t *testing.T) {
 }
 
 func TestReportsListStatuses(t *testing.T) {
-	tc := newAuthedTestClientWithReportGen(t)
+	tc := newRunnerClient(t, &fakeReportRunner{})
 	saveTestReport(t, tc, "2026-12-10", 88, 3, 2, []byte(`{}`), nil)
 	for _, row := range []struct {
 		date   string
@@ -132,7 +111,7 @@ func TestReportsListStatuses(t *testing.T) {
 }
 
 func TestReportsListPaging(t *testing.T) {
-	tc := newAuthedTestClientWithReportGen(t)
+	tc := newRunnerClient(t, &fakeReportRunner{})
 	base := time.Date(2026, 12, 1, 23, 0, 0, 0, time.UTC)
 	for i := 0; i < 32; i++ {
 		date := base.AddDate(0, 0, -i).Format("2006-01-02")
@@ -161,7 +140,7 @@ func TestReportsListPaging(t *testing.T) {
 }
 
 func TestReportDetailOtherUserNotFound(t *testing.T) {
-	tc := newAuthedTestClientWithReportGen(t)
+	tc := newRunnerClient(t, &fakeReportRunner{})
 	other, otherNB, err := tc.store.CreateUser(context.Background(), "kid", "hash", "孩子的生词本")
 	if err != nil {
 		t.Fatal(err)
@@ -189,14 +168,14 @@ func TestReportDetailOtherUserNotFound(t *testing.T) {
 }
 
 func TestReportDetailInvalidDate(t *testing.T) {
-	tc := newAuthedTestClientWithReportGen(t)
+	tc := newRunnerClient(t, &fakeReportRunner{})
 	if resp := tc.get("/reports/2026-02-30"); resp.Code != http.StatusNotFound {
 		t.Fatalf("code=%d", resp.Code)
 	}
 }
 
 func TestReportDetailMissingPayloadShowsNoData(t *testing.T) {
-	tc := newAuthedTestClientWithReportGen(t)
+	tc := newRunnerClient(t, &fakeReportRunner{})
 	saveTestReport(t, tc, "2020-01-02", 70, 1, 1, nil, nil)
 	resp := tc.get("/reports/2020-01-02")
 	if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), "暂无数据") {
@@ -205,7 +184,7 @@ func TestReportDetailMissingPayloadShowsNoData(t *testing.T) {
 }
 
 func TestReportDetailNoRawError(t *testing.T) {
-	tc := newAuthedTestClientWithReportGen(t)
+	tc := newRunnerClient(t, &fakeReportRunner{})
 	saveTestReport(t, tc, "2020-01-02", 70, 1, 1, []byte(`{}`), nil)
 	if err := tc.store.SaveReportFailure(context.Background(), store.FailureParams{
 		UserID: tc.user.ID, ReportDate: "2020-01-02", Status: store.ReportStatusModelError,
@@ -221,7 +200,7 @@ func TestReportDetailNoRawError(t *testing.T) {
 }
 
 func TestReportDetailUpdateFailedNotice(t *testing.T) {
-	tc := newAuthedTestClientWithReportGen(t)
+	tc := newRunnerClient(t, &fakeReportRunner{})
 	saveTestReport(t, tc, "2020-01-02", 70, 1, 1, []byte(`{}`), nil)
 	if err := tc.store.SaveReportFailure(context.Background(), store.FailureParams{
 		UserID: tc.user.ID, ReportDate: "2020-01-02", Status: store.ReportStatusModelError,

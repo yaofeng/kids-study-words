@@ -538,7 +538,7 @@ func TestReportPageAutostartWithGenerateParam(t *testing.T) {
 }
 
 func TestReportPageNoAgentControls(t *testing.T) {
-	tc := newAuthedTestClient(t) // no ReportAgent, no ReportGen
+	tc := newAuthedTestClient(t) // no ReportAgent: report generation disabled
 	body := tc.get("/reports/today").Body.String()
 	if !strings.Contains(body, "学习报告需要配置 AI 后才能启用。") {
 		t.Fatalf("missing AI notice: %s", body)

@@ -3,12 +3,24 @@ package report
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/yaofeng/kids-study-words/internal/store"
 )
+
+// newGenStore opens a throwaway SQLite database for the scheduler tests.
+func newGenStore(t *testing.T) *store.Store {
+	t.Helper()
+	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return st
+}
 
 // recordingStarter is a CoordinatorStarter that records every Start call.
 // onStart mirrors the Coordinator's synchronous run creation so a second pass

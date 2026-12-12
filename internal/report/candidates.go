@@ -57,9 +57,9 @@ type NotebookCandidates struct {
 
 // SelectCandidates converts cutoff-aware report data into the deterministic
 // per-notebook candidate sets the model may recommend from. The per-notebook
-// cap, the total floor budget and the rotation order are identical to the
-// legacy BuildInput selection: notebooks appear by ascending notebook ID and
-// each notebook's candidates keep priority order.
+// cap, the total floor budget and the rotation order follow the established
+// selection rules: notebooks appear by ascending notebook ID and each
+// notebook's candidates keep priority order.
 func SelectCandidates(data store.ReportData, loc *time.Location) []NotebookCandidates {
 	if loc == nil {
 		loc = time.Local

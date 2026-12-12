@@ -138,22 +138,6 @@ func readPassword(prompt string) (string, error) {
 	return strings.TrimRight(line, "\r\n"), nil
 }
 
-// newReportGenerator builds the generator shared by the nightly scheduler and
-// the manual trigger. It returns nil unless AI is fully configured.
-func newReportGenerator(cfg config.Config, st *store.Store, now func() time.Time) *report.Generator {
-	// No whole-request http.Client.Timeout: a report stream is long, and the
-	// generator bounds it with the streaming total/idle timeouts instead.
-	client := ai.NewWithOptions(cfg.AIBaseURL, cfg.AIAPIKey, cfg.AIModel, ai.ClientOptions{
-		ResponseHeaderTimeout: cfg.AIStreamHeaderTimeout,
-		IdleTimeout:           cfg.AIStreamIdleTimeout,
-	})
-	if !client.Enabled() {
-		return nil
-	}
-	return report.NewGeneratorWithTimeouts(st, client, cfg.Location, now,
-		cfg.AIRequestTimeout, cfg.AIStreamTotalTimeout)
-}
-
 // Report agent defaults. The run timeout is configurable through
 // REPORT_AGENT_TIMEOUT; a run is considered stale after max(15m, timeout+5m).
 const (
@@ -191,14 +175,13 @@ func newReportAgent(cfg config.Config, st *store.Store, now func() time.Time) (w
 }
 
 // buildWebOptions keeps the serve-time options in one testable place so the
-// report generator and agent cannot be dropped from the web wiring.
+// report agent cannot be dropped from the web wiring.
 func buildWebOptions(cfg config.Config, st *store.Store, d web.Dictionary, version string,
-	exampleAI web.ExampleAI, reportGen web.ReportGenerator, reportAgent web.ReportRunner) web.Options {
+	exampleAI web.ExampleAI, reportAgent web.ReportRunner) web.Options {
 	return web.Options{
 		Store:        st,
 		Dict:         d,
 		AI:           exampleAI,
-		ReportGen:    reportGen,
 		ReportAgent:  reportAgent,
 		Location:     cfg.Location,
 		Version:      version,
@@ -242,14 +225,8 @@ func serve() error {
 		exampleAI = client
 	}
 
-	// The legacy generator still backs the list page's AI-enabled notice until
-	// Task 14 removes it. The nightly scheduler now uses the same Coordinator
-	// as the page's run API, so both share one run lifecycle.
-	reportGen := newReportGenerator(cfg, st, time.Now)
-	var reportGenIface web.ReportGenerator
-	if reportGen != nil {
-		reportGenIface = reportGen
-	}
+	// The nightly scheduler and the page's run API share one Coordinator, so
+	// both use the same run lifecycle.
 	reportAgent, err := newReportAgent(cfg, st, time.Now)
 	if err != nil {
 		return fmt.Errorf("报告 Agent 初始化失败: %w", err)
@@ -258,7 +235,7 @@ func serve() error {
 		go report.NewScheduler(st, reportAgent, cfg.Location, true, time.Now).Run(ctx)
 	}
 
-	app, err := web.New(buildWebOptions(cfg, st, d, version, exampleAI, reportGenIface, reportAgent))
+	app, err := web.New(buildWebOptions(cfg, st, d, version, exampleAI, reportAgent))
 	if err != nil {
 		return err
 	}
