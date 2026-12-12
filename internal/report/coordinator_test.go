@@ -630,6 +630,9 @@ func TestRunSuccessPublishesOrderedEventsAndTrace(t *testing.T) {
 			t.Fatalf("trace event %d = %+v, wire event = %+v", i, trace[i], events[i])
 		}
 	}
+	if last := trace[len(trace)-1]; last.Type != EventDone || last.Seq != events[len(events)-1].Seq {
+		t.Fatalf("trace does not end with the terminal done event: %+v", last)
+	}
 
 	// The Hub entry is gone and Subscribe falls back to the stored trace with
 	// the requested after cursor.
@@ -644,8 +647,174 @@ func TestRunSuccessPublishesOrderedEventsAndTrace(t *testing.T) {
 	if replay[0].Seq != 4 {
 		t.Fatalf("trace replay starts at seq %d, want 4", replay[0].Seq)
 	}
+	if last := replay[len(replay)-1]; last.Type != EventDone || last.Seq != events[len(events)-1].Seq {
+		t.Fatalf("trace replay does not terminate with the done event: %+v", last)
+	}
 	if _, ok := <-ch; ok {
 		t.Fatal("trace replay channel is not closed")
+	}
+}
+
+// TestTerminalEventBroadcastAfterRunPersisted pins the ordering the page reload
+// depends on: a live subscriber receives done only after the run row carries
+// the terminal status and the complete trace_json. The subscriber exists before
+// the terminal event is appended and the fake loop blocks until the test
+// releases it, so no timing guesswork is involved: FinishReportRun commits
+// before Broadcast is called, and the channel receive happens after Broadcast.
+func TestTerminalEventBroadcastAfterRunPersisted(t *testing.T) {
+	st := newCoordinatorStore(t)
+	u, _, _, loc := seedCoordinatorUser(t, st, 12)
+	now := time.Date(2026, 12, 11, 23, 0, 0, 0, loc)
+	ready := make(chan struct{}, 1)
+	release := make(chan struct{})
+	loop := &coordinatorFakeLoop{run: func(ctx context.Context, rc RunContext, tb *Toolbox,
+		yield func(LoopEvent, error) bool) error {
+		if _, err := writeCoordinatorReport(ctx, tb); err != nil {
+			return err
+		}
+		ready <- struct{}{}
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}}
+	coord := newCoordinatorForTest(st, loop, loc, func() time.Time { return now }, CoordinatorOptions{})
+
+	res, err := coord.Start(context.Background(), StartParams{
+		UserID: u.ID, Date: coordDate, Trigger: TriggerManual, Now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("fake loop did not reach its terminal gate")
+	}
+
+	replay, ch, cancel, err := coord.Subscribe(context.Background(), u.ID, res.RunID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+	if findCoordinatorEvent(replay, EventDone) >= 0 {
+		t.Fatalf("replay contains done before the run finished: %+v", replay)
+	}
+
+	close(release)
+	var terminal Event
+	for ev := range ch {
+		if ev.Type == EventDone || ev.Type == EventError {
+			terminal = ev
+			break
+		}
+	}
+	if terminal.Type != EventDone {
+		t.Fatalf("terminal event = %+v, want done", terminal)
+	}
+
+	// The broadcast is strictly after the terminal write and trace snapshot, so
+	// this read must already see both.
+	run, err := st.ReportRunByRunID(context.Background(), u.ID, res.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != store.RunStatusSuccess || run.FinishedAt == nil {
+		t.Fatalf("run row read after done = %+v, want persisted success", run)
+	}
+	var trace []Event
+	if err := json.Unmarshal(run.TraceJSON, &trace); err != nil {
+		t.Fatalf("decode persisted trace: %v", err)
+	}
+	if len(trace) == 0 {
+		t.Fatal("persisted trace is empty when done reaches a subscriber")
+	}
+	if last := trace[len(trace)-1]; last.Seq != terminal.Seq || last.Type != EventDone {
+		t.Fatalf("persisted trace ends with %+v, terminal event = %+v", last, terminal)
+	}
+}
+
+// TestErrorEventBroadcastAfterFailurePersisted covers the error path: the
+// terminal row, trace and released claim are all readable when a subscribed
+// browser sees error, so an immediate reload can offer 重新生成.
+func TestErrorEventBroadcastAfterFailurePersisted(t *testing.T) {
+	st := newCoordinatorStore(t)
+	u, _, _, loc := seedCoordinatorUser(t, st, 12)
+	now := time.Date(2026, 12, 11, 23, 0, 0, 0, loc)
+	ready := make(chan struct{}, 1)
+	release := make(chan struct{})
+	loop := &coordinatorFakeLoop{run: func(ctx context.Context, rc RunContext, tb *Toolbox,
+		yield func(LoopEvent, error) bool) error {
+		ready <- struct{}{}
+		select {
+		case <-release:
+			return fmt.Errorf("simulated overrun: %w", ErrBudgetExceeded)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}}
+	coord := newCoordinatorForTest(st, loop, loc, func() time.Time { return now }, CoordinatorOptions{})
+
+	res, err := coord.Start(context.Background(), StartParams{
+		UserID: u.ID, Date: coordDate, Trigger: TriggerManual, Now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("fake loop did not reach its terminal gate")
+	}
+	claimed, err := st.ReportByUserDate(context.Background(), u.ID, coordDate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed.ClaimedAt == nil {
+		t.Fatal("report claim missing while the run is live")
+	}
+
+	_, ch, cancel, err := coord.Subscribe(context.Background(), u.ID, res.RunID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+	close(release)
+
+	var terminal Event
+	for ev := range ch {
+		if ev.Type == EventDone || ev.Type == EventError {
+			terminal = ev
+			break
+		}
+	}
+	if terminal.Type != EventError || terminal.Code != "agent_budget_exceeded" {
+		t.Fatalf("terminal event = %+v, want budget error", terminal)
+	}
+
+	ctx := context.Background()
+	run, err := st.ReportRunByRunID(ctx, u.ID, res.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != store.RunStatusBudgetExceeded || run.FinishedAt == nil {
+		t.Fatalf("run row read after error = %+v, want persisted budget failure", run)
+	}
+	var trace []Event
+	if err := json.Unmarshal(run.TraceJSON, &trace); err != nil {
+		t.Fatalf("decode persisted trace: %v", err)
+	}
+	if last := trace[len(trace)-1]; last.Seq != terminal.Seq || last.Type != EventError {
+		t.Fatalf("persisted trace ends with %+v, terminal event = %+v", last, terminal)
+	}
+	rep, err := st.ReportByUserDate(ctx, u.ID, coordDate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Status != store.ReportStatusBudgetExceeded || rep.ClaimedAt != nil {
+		t.Fatalf("report row read after error = %+v, want budget failure with released claim", rep)
 	}
 }
 

@@ -398,6 +398,96 @@ func TestHubSubscribeDuringPublishLosesNothing(t *testing.T) {
 	}
 }
 
+func TestHubAppendRetainsWithoutBroadcastAndDeliversOnce(t *testing.T) {
+	h := NewHub()
+	h.Create(hubTestRunID)
+	h.Publish(hubTestRunID, Event{Type: EventRunStarted})
+	_, ch, cancel := subscribeTest(t, h, hubTestRunID, 0)
+	defer cancel()
+
+	prepared := h.Append(hubTestRunID, Event{Type: EventDone, RunID: hubTestRunID, Status: "success"})
+	if prepared.Seq != 2 {
+		t.Fatalf("Append Seq = %d, want 2", prepared.Seq)
+	}
+	if _, err := time.Parse(time.RFC3339, prepared.Time); err != nil {
+		t.Fatalf("Append Time %q is not RFC3339: %v", prepared.Time, err)
+	}
+	if got := h.Len(hubTestRunID); got != 2 {
+		t.Fatalf("Len after Append = %d, want 2", got)
+	}
+
+	// Append retains the event but must not reach a live subscriber.
+	select {
+	case ev := <-ch:
+		t.Fatalf("Append broadcast %+v before Broadcast", ev)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// A subscriber that joins between Append and Broadcast replays the prepared
+	// event, and Broadcast must not deliver it to that subscriber a second time.
+	lateReplay, lateCh, lateCancel := subscribeTest(t, h, hubTestRunID, 0)
+	defer lateCancel()
+	if len(lateReplay) != 2 || lateReplay[1].Seq != 2 || lateReplay[1].Type != EventDone {
+		t.Fatalf("late replay = %+v, want run_started and the appended done", lateReplay)
+	}
+
+	h.Broadcast(hubTestRunID, prepared)
+	if ev := receiveEvent(t, ch); ev != prepared {
+		t.Fatalf("live event = %+v, want the prepared event %+v", ev, prepared)
+	}
+	select {
+	case ev := <-ch:
+		t.Fatalf("subscriber received a duplicate %+v", ev)
+	case <-time.After(50 * time.Millisecond):
+	}
+	select {
+	case ev := <-lateCh:
+		t.Fatalf("late subscriber received a duplicate %+v", ev)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// Broadcast neither re-assigns a seq nor retains a second copy.
+	if got := h.Len(hubTestRunID); got != 2 {
+		t.Fatalf("Len after Broadcast = %d, want 2", got)
+	}
+	replay, _, cancel2 := subscribeTest(t, h, hubTestRunID, 0)
+	defer cancel2()
+	if len(replay) != 2 || replay[1] != prepared {
+		t.Fatalf("replay after Broadcast = %+v, want the prepared event retained once", replay)
+	}
+}
+
+func TestHubBroadcastUnknownRunAndAfterClose(t *testing.T) {
+	h := NewHub()
+	// Broadcasting an unknown run is a no-op: it must not create state.
+	h.Broadcast("missing", Event{Type: EventDone})
+	if got := h.Len("missing"); got != 0 {
+		t.Fatalf("Len(unknown) after Broadcast = %d, want 0", got)
+	}
+	if _, _, _, ok := h.Subscribe("missing", 0); ok {
+		t.Fatal("Broadcast(unknown) created the run")
+	}
+
+	h.Create(hubTestRunID)
+	h.Publish(hubTestRunID, Event{Type: EventRunStarted})
+	_, ch, cancel := subscribeTest(t, h, hubTestRunID, 0)
+	h.Close(hubTestRunID)
+	if _, ok := <-ch; ok {
+		t.Error("subscriber channel still open after Close")
+	}
+	cancel()
+	// After Close no subscriber remains, so Broadcast reaches nobody.
+	h.Broadcast(hubTestRunID, Event{Seq: 2, Type: EventDone})
+	replay, replayCh, cancel2 := subscribeTest(t, h, hubTestRunID, 0)
+	defer cancel2()
+	if len(replay) != 1 || replay[0].Type != EventRunStarted {
+		t.Fatalf("post-Close replay = %+v, want only the published event", replay)
+	}
+	if _, ok := <-replayCh; ok {
+		t.Error("post-Close subscription channel is open")
+	}
+}
+
 func TestHubUnknownRunAndRemove(t *testing.T) {
 	h := NewHub()
 

@@ -230,6 +230,49 @@ func TestLoadReportDataExcludesPostCutoffWordsAndOtherUsers(t *testing.T) {
 	}
 }
 
+// TestLoadReportDataExcludesEqualCutoffAddition pins the strictly half-open
+// candidate window: a word added exactly at cutoff is future to the report, so
+// it is neither a candidate nor part of the notebook's word count. This matches
+// ListWordsAtCutoff, which already excluded added_at == cutoff.
+func TestLoadReportDataExcludesEqualCutoffAddition(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	loc := time.FixedZone("CST", 8*3600)
+	u, nb, err := st.CreateFirstUser(ctx, "parent", "hash", "默认生词本")
+	if err != nil {
+		t.Fatal(err)
+	}
+	apple, err := st.AddWord(ctx, nb.ID, Word{Word: "apple",
+		AddedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, loc)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 让生词本成为候选（当天有作答）。
+	if _, _, err := st.AnswerWord(ctx, nb.ID, apple.ID, true,
+		time.Date(2026, 12, 11, 10, 0, 0, 0, loc)); err != nil {
+		t.Fatal(err)
+	}
+	cutoff := time.Date(2026, 12, 11, 23, 0, 0, 0, loc)
+	// added_at 恰好等于 cutoff：严格半开，既不是候选也不计入词数。
+	if _, err := st.AddWord(ctx, nb.ID, Word{Word: "equal", AddedAt: cutoff}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddWord(ctx, nb.ID, Word{Word: "after", AddedAt: cutoff.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := st.LoadReportData(ctx, u.ID, time.Date(2026, 12, 11, 0, 0, 0, 0, loc), cutoff, loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data.Candidates) != 1 || data.Candidates[0].WordID != apple.ID {
+		t.Fatalf("candidates=%+v, want only the word added before cutoff", data.Candidates)
+	}
+	if len(data.Notebooks) != 1 || data.Notebooks[0].WordCount != 1 {
+		t.Fatalf("notebooks=%+v, want word count 1", data.Notebooks)
+	}
+}
+
 func TestLoadReportDataTrendZeroFills(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()

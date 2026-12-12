@@ -20,9 +20,14 @@ const (
 
 // subscriber is one live event listener. done is guarded by Hub.mu and makes
 // cancel idempotent and safe after the hub has already closed the channel.
+// lastSeq is the highest seq this subscriber has been sent, by replay or live
+// delivery; broadcastLocked skips anything at or below it so an event appended
+// with Append while the subscriber was replaying is still delivered exactly
+// once.
 type subscriber struct {
-	ch   chan Event
-	done bool
+	ch      chan Event
+	done    bool
+	lastSeq int64
 }
 
 // hubRun is the retained state of one report run. structural holds every
@@ -89,13 +94,49 @@ func (h *Hub) Publish(runID string, ev Event) Event {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	st := h.runLocked(runID)
+	ev = st.assignAndAppendLocked(ev)
+	if !st.closed {
+		st.broadcastLocked(ev)
+	}
+	return ev
+}
+
+// Append assigns the next per-run seq and an RFC3339 UTC timestamp and retains
+// the event in the run buffer, but does not broadcast it. The Coordinator uses
+// it to prepare the terminal event: the trace it marshals (and writes before
+// broadcasting) already includes the terminal event, so the browser's reload
+// after done/error sees the complete process. Publish the prepared event later
+// with Broadcast.
+//
+// Appending to an unknown run creates its state, like Publish.
+func (h *Hub) Append(runID string, ev Event) Event {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.runLocked(runID).assignAndAppendLocked(ev)
+}
+
+// Broadcast delivers an already-prepared event to the run's live subscribers
+// without assigning a new seq and without retaining it again. A subscriber
+// whose replay snapshot already covered ev.Seq is skipped, so the event reaches
+// each subscriber exactly once. Broadcasting an unknown run is a no-op, and
+// after Close no subscribers remain (R5).
+func (h *Hub) Broadcast(runID string, ev Event) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	st, ok := h.runs[runID]
+	if !ok {
+		return
+	}
+	st.broadcastLocked(ev)
+}
+
+// assignAndAppendLocked assigns ev the next seq and timestamp and retains it.
+// The caller must hold h.mu.
+func (st *hubRun) assignAndAppendLocked(ev Event) Event {
 	st.seq++
 	ev.Seq = st.seq
 	ev.Time = time.Now().UTC().Format(time.RFC3339)
 	st.appendLocked(ev)
-	if !st.closed {
-		st.broadcastLocked(ev)
-	}
 	return ev
 }
 
@@ -143,14 +184,21 @@ func (st *hubRun) compactDeltasLocked() {
 	st.deltaHead = 0
 }
 
-// broadcastLocked delivers ev to every subscriber without blocking. Slow
-// subscribers are dropped and their channels closed. The caller must hold
-// h.mu.
+// broadcastLocked delivers ev to every subscriber without blocking. A
+// subscriber that already received ev's seq in its replay snapshot is skipped,
+// so an event appended with Append and later broadcast is delivered exactly
+// once. Slow subscribers are dropped and their channels closed. The caller must
+// hold h.mu.
 func (st *hubRun) broadcastLocked(ev Event) {
 	kept := st.subs[:0]
 	for _, sub := range st.subs {
+		if ev.Seq <= sub.lastSeq {
+			kept = append(kept, sub)
+			continue
+		}
 		select {
 		case sub.ch <- ev:
+			sub.lastSeq = ev.Seq
 			kept = append(kept, sub)
 		default:
 			sub.done = true
@@ -206,7 +254,10 @@ func (h *Hub) Subscribe(runID string, after int64) ([]Event, <-chan Event, func(
 		return nil, nil, nil, false
 	}
 	replay := st.replayAfterLocked(after)
-	sub := &subscriber{ch: make(chan Event, hubSubscriberBuffer)}
+	sub := &subscriber{ch: make(chan Event, hubSubscriberBuffer), lastSeq: after}
+	if n := len(replay); n > 0 {
+		sub.lastSeq = replay[n-1].Seq
+	}
 	if st.closed {
 		sub.done = true
 		close(sub.ch)

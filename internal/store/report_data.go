@@ -91,11 +91,12 @@ type ReportDayTrend struct {
 	NewLearningSignalCount int
 }
 
-// LoadReportData assembles the report-day snapshot ending at cutoff. The
-// window is [local day start, cutoff); cutoff may be 23:00 (scheduled) or the
-// click time (manual). Proficiency, review counts and last-review times are
-// reconstructed as of cutoff, so answers at or after it never leak into the
-// report.
+// LoadReportData assembles the report-day snapshot ending at cutoff. Every
+// read is strictly half-open: the answer window is [local day start, cutoff)
+// and candidates are words added strictly before cutoff. Cutoff may be 23:00
+// (scheduled) or the click time (manual). Proficiency, review counts and
+// last-review times are reconstructed as of cutoff, so answers and words at or
+// after it never leak into the report.
 func (s *Store) LoadReportData(ctx context.Context, userID int64, reportDate time.Time, cutoff time.Time, loc *time.Location) (ReportData, error) {
 	if loc == nil {
 		loc = time.Local
@@ -336,11 +337,15 @@ type reportWordRow struct {
 	ReviewCount    int
 }
 
+// reportWords returns the notebook's words added strictly before cutoff,
+// matching ListWordsAtCutoff: report windows are strictly half-open, so a word
+// added exactly at cutoff is invisible to the report and can never become a
+// candidate or count toward WordCount.
 func (s *Store) reportWords(ctx context.Context, notebookID int64, cutoff time.Time) ([]reportWordRow, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, notebook_id, word, translation, proficiency, added_at, last_reviewed_at, review_count
 		FROM words
-		WHERE notebook_id = ? AND added_at <= ?
+		WHERE notebook_id = ? AND added_at < ?
 		ORDER BY id`, notebookID, formatTime(cutoff))
 	if err != nil {
 		return nil, fmt.Errorf("load report words: %w", err)

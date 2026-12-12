@@ -471,8 +471,12 @@ func (c *Coordinator) supersededByNewerReport(rc RunContext) bool {
 	return existing.CutoffAt != nil && existing.CutoffAt.After(rc.CutoffAt)
 }
 
-// finish persists the terminal state and the ordered trace, then removes the
-// Hub entry. Every write uses a fresh 5s background context.
+// finish persists the terminal state and the ordered trace, then broadcasts the
+// terminal event, then removes the Hub entry. Every write uses a fresh 5s
+// background context. The terminal event is appended to the Hub buffer and
+// included in the trace before it is broadcast: the browser reloads the report
+// page on done/error, and the row it reads must already carry the terminal
+// status, the complete trace and the released claim.
 func (c *Coordinator) finish(rc RunContext, saved *WriteReportResult, runErr error) {
 	status, errorCode, failureStatus, eventCode, message := classifyRunOutcome(saved, runErr)
 	if saved == nil && runErr == nil && c.supersededByNewerReport(rc) {
@@ -485,28 +489,30 @@ func (c *Coordinator) finish(rc RunContext, saved *WriteReportResult, runErr err
 		status, errorCode, failureStatus, eventCode, message = staleRunOutcome()
 	}
 
+	var terminal Event
 	if saved != nil {
-		done := Event{Type: EventDone, RunID: rc.RunID, Status: status, Revision: saved.Revision}
+		terminal = Event{Type: EventDone, RunID: rc.RunID, Status: status, Revision: saved.Revision}
 		if saved.ReportID != 0 {
-			done.ReportID = saved.ReportID
+			terminal.ReportID = saved.ReportID
 		}
 		if !saved.GeneratedAt.IsZero() {
-			done.GeneratedAt = saved.GeneratedAt.UTC().Format(time.RFC3339)
+			terminal.GeneratedAt = saved.GeneratedAt.UTC().Format(time.RFC3339)
 		}
-		c.hub.Publish(rc.RunID, done)
 	} else {
-		c.hub.Publish(rc.RunID, Event{
+		terminal = Event{
 			Type:    EventError,
 			RunID:   rc.RunID,
 			Status:  status,
 			Code:    eventCode,
 			Message: message,
-		})
+		}
 	}
 
-	// The terminal event belongs to the trace. Snapshot after publishing it
-	// and persist before the Hub entry is removed, so reconnecting clients can
-	// replay the complete run from the store.
+	// Assign the terminal event's seq and retain it, but do not reach a
+	// subscriber yet. The trace snapshot below must include it, and the trace
+	// and terminal status must be readable before the browser is told the run
+	// is over.
+	terminal = c.hub.Append(rc.RunID, terminal)
 	trace := c.traceEvents(rc.RunID)
 	traceJSON, err := json.Marshal(trace)
 	if err != nil {
@@ -553,6 +559,11 @@ func (c *Coordinator) finish(rc RunContext, saved *WriteReportResult, runErr err
 			slog.Error("report coordinator: save failure", "run_id", rc.RunID, "err", err)
 		}
 	}
+
+	// The terminal state and its trace are persisted; only now wake the live
+	// subscribers. If a write above failed the event is still delivered, so a
+	// page already following the stream cannot hang on a finished run.
+	c.hub.Broadcast(rc.RunID, terminal)
 
 	// Unregister before removing the buffer: a client that sees the stream
 	// close and immediately calls Cancel must get ErrRunNotRunning.
