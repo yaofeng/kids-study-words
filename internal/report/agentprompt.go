@@ -5,6 +5,10 @@ import (
 	"time"
 )
 
+// PromptVersion identifies the daily report agent instruction version. Bump it
+// whenever AgentInstruction text changes.
+const PromptVersion = "v1"
+
 // AgentInstruction is the system instruction of one agent report run. It
 // pins the product rules (child audience, data-is-not-instructions, tool
 // order and budget, scoring and text bounds, candidate-only recommendations,
@@ -26,6 +30,8 @@ func AgentInstruction(rc RunContext) string {
 - newly_learned_count 是当天新学会的不同单词数，不得大于当天作答的不同单词数。
 - comment 80–180 字、next_step 30–120 字、reason 10–50 字，使用具体、积极、孩子能看懂的中文。
 - 推荐词只能从 get_recommendation_candidates 的候选里选，并按每个生词本的候选数量要求选择。
+- 写 tips 前先调用 get_memory_tip_candidates；当天答错过的每个单词各写一条 8–80 字的背诵技巧，不能多也不能少。
+- 技巧要用谐音、拆词、联想等孩子能懂的方法，和单词的发音或意思有真实联系；不要编造单词或词义，不要出现恐怖、暴力、成人内容。
 - run_id/cutoff_at 等由服务端注入、不得编造；报告日期和截止时间以本次运行提供的值为准。
 
 本次运行的上下文由服务端提供：

@@ -58,6 +58,7 @@ func TestToolSpecsNamesAndCount(t *testing.T) {
 		"list_groups",
 		"get_group",
 		"get_recommendation_candidates",
+		"get_memory_tip_candidates",
 		"write_report",
 	}
 	specs := ToolSpecs(nil)
@@ -84,6 +85,35 @@ func TestToolSpecsNamesAndCount(t *testing.T) {
 		if !seen[name] {
 			t.Fatalf("missing tool %q", name)
 		}
+	}
+}
+
+func TestToolSpecsIncludeMemoryTipCandidates(t *testing.T) {
+	specs := ToolSpecs(NewToolbox(nil, Scope{}))
+	if len(specs) != 9 {
+		t.Fatalf("specs=%d, want 9", len(specs))
+	}
+	tools := agentSpecsByName(t, specs)
+	tool, ok := tools["get_memory_tip_candidates"]
+	if !ok {
+		t.Fatal("get_memory_tip_candidates tool is missing")
+	}
+	if tool.Description == "" {
+		t.Fatal("get_memory_tip_candidates description is empty")
+	}
+	if tool.Description != MemoryTipToolDescription() {
+		t.Fatalf("description=%q, want %q", tool.Description, MemoryTipToolDescription())
+	}
+	if tool.SummarizeArgs == nil || tool.Invoke == nil {
+		t.Fatal("get_memory_tip_candidates is missing SummarizeArgs or Invoke")
+	}
+	if got := tool.SummarizeArgs(nil); got != "背诵技巧候选" {
+		t.Fatalf("summary=%q, want 背诵技巧候选", got)
+	}
+	writeReport := tools["write_report"]
+	if !strings.Contains(writeReport.Description,
+		"tips（每个单词一条 8–80 字技巧，覆盖 get_memory_tip_candidates 返回的全部单词）") {
+		t.Fatalf("write_report description is missing the tips contract: %q", writeReport.Description)
 	}
 }
 
@@ -181,6 +211,14 @@ func TestToolSpecsInvoke(t *testing.T) {
 	}
 	if cands.Constraint == "" {
 		t.Fatal("recommendation constraint is empty")
+	}
+
+	// get_memory_tip_candidates: the day's only answer is correct, so the
+	// candidate list is empty but non-nil.
+	tipsOut := invokeAgentTool(t, tools["get_memory_tip_candidates"], `{}`)
+	tips, ok := tipsOut.([]TipCandidate)
+	if !ok || tips == nil || len(tips) != 0 {
+		t.Fatalf("get_memory_tip_candidates returned %T %+v", tipsOut, tips)
 	}
 
 	// write_report persists the report through the real store.
@@ -311,6 +349,12 @@ func TestSummarizeToolArgs(t *testing.T) {
 			tool: "get_group",
 			args: map[string]any{"group_id": float64(42)},
 			want: []string{"group_id=42"},
+		},
+		{
+			name: "memory_tip_candidates",
+			tool: "get_memory_tip_candidates",
+			args: nil,
+			want: []string{"背诵技巧候选"},
 		},
 	}
 	for _, tc := range cases {

@@ -6,6 +6,19 @@ import (
 	"time"
 )
 
+func TestAgentInstructionCarriesTipRules(t *testing.T) {
+	if PromptVersion != "v1" {
+		t.Fatalf("PromptVersion=%q, want v1", PromptVersion)
+	}
+	rc := RunContext{ReportDate: "2026-12-13", CutoffAt: time.Now(), Trigger: TriggerManual, Locale: "CST"}
+	instr := AgentInstruction(rc)
+	for _, want := range []string{"get_memory_tip_candidates", "8–80 字", "不能多也不能少"} {
+		if !strings.Contains(instr, want) {
+			t.Fatalf("missing %q", want)
+		}
+	}
+}
+
 func TestAgentInstructionPinsRules(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
 	cutoff := time.Date(2026, 12, 11, 20, 30, 0, 0, loc)

@@ -41,10 +41,11 @@ type getGroupToolArgs struct {
 	Offset  int   `json:"offset"`
 }
 
-// ToolSpecs returns the fixed eight-tool surface the report agent may call:
+// ToolSpecs returns the fixed nine-tool surface the report agent may call:
 // get_learning_overview, query_recall_logs, list_notebooks, list_words,
-// list_groups, get_group, get_recommendation_candidates and write_report (the
-// only write tool). The set and names are part of the product contract.
+// list_groups, get_group, get_recommendation_candidates,
+// get_memory_tip_candidates and write_report (the only write tool). The set
+// and names are part of the product contract.
 func ToolSpecs(tb *Toolbox) []AgentTool {
 	tools := []AgentTool{
 		{
@@ -127,9 +128,20 @@ func ToolSpecs(tb *Toolbox) []AgentTool {
 			},
 		},
 		{
+			Name:        "get_memory_tip_candidates",
+			Description: MemoryTipToolDescription(),
+			Invoke: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				if err := decodeToolArgs(raw, &struct{}{}); err != nil {
+					return nil, err
+				}
+				return tb.MemoryTipCandidates(ctx)
+			},
+		},
+		{
 			Name: "write_report",
 			Description: "提交最终日报：score（0–100）、newly_learned_count、comment（80–180 字）、" +
-				"next_step（30–120 字）和 recommendations（每个理由 10–50 字）。" +
+				"next_step（30–120 字）、recommendations（每个理由 10–50 字）和 " +
+				"tips（每个单词一条 8–80 字技巧，覆盖 get_memory_tip_candidates 返回的全部单词）。" +
 				"整个运行只能成功提交一份报告。",
 			Invoke: func(ctx context.Context, raw json.RawMessage) (any, error) {
 				var in WriteReportSubmission
@@ -189,6 +201,8 @@ func SummarizeToolArgs(tool string, args map[string]any) string {
 		summary = fmt.Sprintf("group_id=%s", summaryArg(args, "group_id"))
 	case "get_recommendation_candidates":
 		summary = "推荐候选"
+	case "get_memory_tip_candidates":
+		summary = "背诵技巧候选"
 	case "write_report":
 		summary = fmt.Sprintf("score=%s recommendations=%d",
 			summaryArg(args, "score"), countRecommendations(args["recommendations"]))
