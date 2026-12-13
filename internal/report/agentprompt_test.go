@@ -7,8 +7,8 @@ import (
 )
 
 func TestAgentInstructionCarriesTipRules(t *testing.T) {
-	if PromptVersion != "v1" {
-		t.Fatalf("PromptVersion=%q, want v1", PromptVersion)
+	if PromptVersion != "v3" {
+		t.Fatalf("PromptVersion=%q, want v3", PromptVersion)
 	}
 	rc := RunContext{ReportDate: "2026-12-13", CutoffAt: time.Now(), Trigger: TriggerManual, Locale: "CST"}
 	instr := AgentInstruction(rc)
