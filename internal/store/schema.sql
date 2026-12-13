@@ -59,6 +59,23 @@ CREATE TABLE IF NOT EXISTS recall_logs (
 
 CREATE INDEX IF NOT EXISTS recall_logs_user_time ON recall_logs(user_id, reviewed_at DESC);
 
+CREATE TABLE IF NOT EXISTS recall_summaries (
+  round_id       TEXT PRIMARY KEY,
+  user_id        INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  notebook_id    INTEGER NOT NULL REFERENCES notebooks(id) ON DELETE CASCADE,
+  status         TEXT NOT NULL,
+  comment        TEXT NOT NULL DEFAULT '',
+  tips_json      TEXT NOT NULL DEFAULT '[]',
+  model          TEXT NOT NULL DEFAULT '',
+  prompt_version TEXT NOT NULL DEFAULT '',
+  attempt_count  INTEGER NOT NULL DEFAULT 0,
+  last_error     TEXT NOT NULL DEFAULT '',
+  started_at     TEXT NOT NULL,
+  generated_at   TEXT
+);
+CREATE INDEX IF NOT EXISTS recall_summaries_user_time
+  ON recall_summaries(user_id, started_at DESC);
+
 CREATE TABLE IF NOT EXISTS ai_example_cache (
   word_lower TEXT PRIMARY KEY,
   payload    TEXT NOT NULL,
