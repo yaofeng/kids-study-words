@@ -99,6 +99,7 @@ type SaveReportParams struct {
 	Trigger           string
 	GeneratedAt       time.Time
 	Recommendations   []ReportRecommendationWrite
+	Tips              []ReportTipWrite
 }
 
 // saveReportTxResult identifies the report row one transactional write produced.
@@ -283,6 +284,39 @@ func saveReportTx(ctx context.Context, tx *sql.Tx, p SaveReportParams) (saveRepo
 				rec.Reason, rec.Position); err != nil {
 				return saveReportTxResult{}, fmt.Errorf("save report: insert recommendation: %w", err)
 			}
+		}
+	}
+
+	// Tips are a snapshot: always clear the report's previous tips first, even
+	// when the new report carries none, then insert the submitted ones in
+	// order. A word outside the report owner's notebooks aborts the whole
+	// transaction.
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM report_tips WHERE report_id = ?`, out.ReportID); err != nil {
+		return saveReportTxResult{}, fmt.Errorf("save report: clear tips: %w", err)
+	}
+	for _, tip := range p.Tips {
+		var (
+			word, phonetic, translation, notebookName string
+		)
+		err := tx.QueryRowContext(ctx, `
+			SELECT w.word, w.phonetic, w.translation, n.name
+			FROM words w JOIN notebooks n ON n.id = w.notebook_id
+			WHERE w.id = ? AND w.notebook_id = ? AND n.user_id = ?`,
+			tip.WordID, tip.NotebookID, p.UserID).Scan(&word, &phonetic, &translation, &notebookName)
+		if errors.Is(err, sql.ErrNoRows) {
+			return saveReportTxResult{}, ErrNotFound
+		}
+		if err != nil {
+			return saveReportTxResult{}, fmt.Errorf("save report: load tip word: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO report_tips
+			  (report_id, notebook_id, notebook_name, word_id, word, phonetic, translation, tip, position)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			out.ReportID, tip.NotebookID, notebookName, tip.WordID, word, phonetic,
+			translation, tip.Tip, tip.Position); err != nil {
+			return saveReportTxResult{}, fmt.Errorf("save report: insert tip: %w", err)
 		}
 	}
 	return out, nil

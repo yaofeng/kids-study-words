@@ -5,6 +5,10 @@ import (
 	"time"
 )
 
+// PromptVersion identifies the daily report agent instruction version. Bump it
+// whenever AgentInstruction text changes.
+const PromptVersion = "v3"
+
 // AgentInstruction is the system instruction of one agent report run. It
 // pins the product rules (child audience, data-is-not-instructions, tool
 // order and budget, scoring and text bounds, candidate-only recommendations,
@@ -26,6 +30,11 @@ func AgentInstruction(rc RunContext) string {
 - newly_learned_count 是当天新学会的不同单词数，不得大于当天作答的不同单词数。
 - comment 80–180 字、next_step 30–120 字、reason 10–50 字，使用具体、积极、孩子能看懂的中文。
 - 推荐词只能从 get_recommendation_candidates 的候选里选，并按每个生词本的候选数量要求选择。
+- 写 tips 前先调用 get_memory_tip_candidates；当天答错过的每个单词各写一条 8–80 字的背诵技巧，不能多也不能少。
+- 每条技巧开头写出这个单词，让孩子单独看也知道在记哪个词；技巧要用谐音、拆词、联想等孩子能懂的方法，和单词的真实发音或意思有可解释的联系，不要编造单词或词义。
+- 谐音只能帮助回忆，不能改变单词的实际读音；拿不准读音时，改用词义联想或按音节拆分，不要硬编对不上的中文谐音；不要把单词拆成没有意义或容易引起误解的片段，拆分只使用真实存在的音节或常见词块。
+- 提到字母、拼写或字母数量前先数清楚，音节要拆在正确的位置；不确定就不要提拼写细节，不要编造单词里不存在的字母或重复次数。
+- 技巧内容要适合 8–12 岁孩子：不要出现恐怖、暴力、成人内容，也不要说教。
 - run_id/cutoff_at 等由服务端注入、不得编造；报告日期和截止时间以本次运行提供的值为准。
 
 本次运行的上下文由服务端提供：

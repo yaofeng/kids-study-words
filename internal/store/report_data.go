@@ -51,7 +51,9 @@ type ReportCandidate struct {
 	WordID                   int64
 	NotebookID               int64
 	Word                     string
+	Phonetic                 string
 	Translation              string
+	Definition               string
 	Proficiency              int // state at cutoff
 	ProficiencyAtDayStart    int // equals Proficiency when not answered that day
 	LastReviewedAt           *time.Time
@@ -233,7 +235,9 @@ func (s *Store) LoadReportData(ctx context.Context, userID int64, reportDate tim
 				WordID:                   w.ID,
 				NotebookID:               w.NotebookID,
 				Word:                     w.Word,
+				Phonetic:                 w.Phonetic,
 				Translation:              w.Translation,
+				Definition:               w.Definition,
 				Proficiency:              state.proficiency,
 				ProficiencyAtDayStart:    state.proficiency,
 				LastReviewedAt:           state.lastReviewedAt,
@@ -330,7 +334,9 @@ type reportWordRow struct {
 	ID             int64
 	NotebookID     int64
 	Word           string
+	Phonetic       string
 	Translation    string
+	Definition     string
 	Proficiency    int
 	AddedAt        time.Time
 	LastReviewedAt *time.Time
@@ -343,7 +349,8 @@ type reportWordRow struct {
 // candidate or count toward WordCount.
 func (s *Store) reportWords(ctx context.Context, notebookID int64, cutoff time.Time) ([]reportWordRow, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, notebook_id, word, translation, proficiency, added_at, last_reviewed_at, review_count
+		SELECT id, notebook_id, word, phonetic, translation, definition,
+		       proficiency, added_at, last_reviewed_at, review_count
 		FROM words
 		WHERE notebook_id = ? AND added_at < ?
 		ORDER BY id`, notebookID, formatTime(cutoff))
@@ -359,8 +366,8 @@ func (s *Store) reportWords(ctx context.Context, notebookID int64, cutoff time.T
 			added    string
 			reviewed sql.NullString
 		)
-		if err := rows.Scan(&w.ID, &w.NotebookID, &w.Word, &w.Translation, &w.Proficiency,
-			&added, &reviewed, &w.ReviewCount); err != nil {
+		if err := rows.Scan(&w.ID, &w.NotebookID, &w.Word, &w.Phonetic, &w.Translation,
+			&w.Definition, &w.Proficiency, &added, &reviewed, &w.ReviewCount); err != nil {
 			return nil, fmt.Errorf("scan report word: %w", err)
 		}
 		if err := scanTime(&w.AddedAt, added); err != nil {
@@ -440,7 +447,7 @@ func (s *Store) lastRecallLogsBeforeCutoff(ctx context.Context, notebookID int64
 	rows, err := s.db.QueryContext(ctx, `SELECT `+recallLogColumns+`
 		FROM (
 			SELECT l.id, l.user_id, l.notebook_id, l.notebook_name, l.word_id, l.word,
-			       l.known, l.proficiency_after, l.review_count, l.reviewed_at,
+			       l.known, l.proficiency_after, l.review_count, l.reviewed_at, l.round_id,
 			       ROW_NUMBER() OVER (
 			           PARTITION BY l.word_id
 			           ORDER BY l.reviewed_at DESC, l.id DESC
@@ -461,7 +468,7 @@ func (s *Store) firstRecallLogsFromCutoff(ctx context.Context, notebookID int64,
 	rows, err := s.db.QueryContext(ctx, `SELECT `+recallLogColumns+`
 		FROM (
 			SELECT l.id, l.user_id, l.notebook_id, l.notebook_name, l.word_id, l.word,
-			       l.known, l.proficiency_after, l.review_count, l.reviewed_at,
+			       l.known, l.proficiency_after, l.review_count, l.reviewed_at, l.round_id,
 			       ROW_NUMBER() OVER (
 			           PARTITION BY l.word_id
 			           ORDER BY l.reviewed_at ASC, l.id ASC

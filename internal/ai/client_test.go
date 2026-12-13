@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -83,5 +84,65 @@ func TestAIClientErrorDoesNotLeakKey(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "sk-secret-value") {
 		t.Fatalf("error leaks key: %v", err)
+	}
+}
+
+func TestAIClientCompleteSendsSystemAndUserMessages(t *testing.T) {
+	requests := 0
+	var gotPath string
+	var got struct {
+		Model    string `json:"model"`
+		Messages []struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		} `json:"messages"`
+		Temperature float64 `json:"temperature"`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		gotPath = r.URL.Path
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		io.WriteString(w, `{"choices":[{"message":{"content":"reply text"}}]}`)
+	}))
+	defer srv.Close()
+
+	disabled := New("", "key", "test-model", time.Second)
+	if _, err := disabled.Complete(context.Background(), "system prompt", "user prompt", 0.7); err == nil {
+		t.Fatal("an unconfigured client must fail")
+	}
+	if requests != 0 {
+		t.Fatalf("an unconfigured client must not send a request, requests=%d", requests)
+	}
+
+	c := New(srv.URL+"/v1", "key", "test-model", 2*time.Second)
+	reply, err := c.Complete(context.Background(), "system prompt", "user prompt", 0.7)
+	if err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+	if reply != "reply text" {
+		t.Fatalf("reply=%q", reply)
+	}
+	if requests != 1 {
+		t.Fatalf("requests=%d, want 1", requests)
+	}
+	if gotPath != "/v1/chat/completions" {
+		t.Fatalf("path=%q", gotPath)
+	}
+	if got.Model != "test-model" {
+		t.Fatalf("model=%q", got.Model)
+	}
+	if len(got.Messages) != 2 {
+		t.Fatalf("messages=%+v", got.Messages)
+	}
+	if got.Messages[0].Role != "system" || got.Messages[0].Content != "system prompt" {
+		t.Fatalf("system message=%+v", got.Messages[0])
+	}
+	if got.Messages[1].Role != "user" || got.Messages[1].Content != "user prompt" {
+		t.Fatalf("user message=%+v", got.Messages[1])
+	}
+	if got.Temperature != 0.7 {
+		t.Fatalf("temperature=%v, want 0.7", got.Temperature)
 	}
 }

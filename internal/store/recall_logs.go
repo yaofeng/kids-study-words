@@ -19,6 +19,7 @@ type RecallLog struct {
 	ProficiencyAfter int
 	ReviewCount      int
 	ReviewedAt       time.Time
+	RoundID          string
 }
 
 // ListRecallLogs returns a user's history newest first. beforeID=0 starts at

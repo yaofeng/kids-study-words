@@ -12,7 +12,7 @@
     {{if eq .Status "success"}}
     <p class="report-list-summary">得分 {{.Score}} · 新学会 {{.NewlyLearned}} 个单词{{if gt .Revision 1}} <span class="badge badge-default">已更新</span>{{end}}</p>
     {{else if eq .Status "skipped_insufficient_answers"}}
-    <p class="muted-text">当天练习不足 10 个不同单词，未生成报告。</p>
+    <p class="muted-text">当天回忆不足 20 次，未生成报告。</p>
     {{else if eq .Status "running"}}
     <p class="muted-text">正在生成…</p>
     {{else if eq .Status "agent_budget_exceeded"}}

@@ -119,6 +119,7 @@ type reportDetailData struct {
 	NotebookBars           []reportBar
 	TrendBars              []reportTrendBar
 	RecGroups              []reportRecGroup
+	Tips                   []store.ReportTip
 	Notice                 string
 	ShowGenerate           bool
 	GenerateLabel          string
@@ -309,12 +310,18 @@ func (s *Server) buildReportDetail(w http.ResponseWriter, r *http.Request, dateS
 				return reportDetailData{}, false
 			}
 			data.RecGroups = groupReportRecommendations(recs)
+			tips, err := s.store.ReportTips(r.Context(), rep.ID)
+			if err != nil {
+				s.fail(w, r, err)
+				return reportDetailData{}, false
+			}
+			data.Tips = tips
 			if isReportFailureStatus(rep.LastAttemptStatus) && rep.LastAttemptAt != nil &&
 				rep.GeneratedAt != nil && rep.LastAttemptAt.After(*rep.GeneratedAt) {
 				data.UpdateFailed = true
 			}
 		case store.ReportStatusSkipped:
-			data.StatusMessage = "当天练习不足 10 个不同单词，未生成报告。"
+			data.StatusMessage = "当天回忆不足 20 次，未生成报告。"
 		case store.ReportStatusRunning:
 			if rep.ClaimedAt != nil && s.now().Sub(*rep.ClaimedAt) < report.ClaimLease {
 				runningFresh = true
@@ -530,12 +537,12 @@ func (s *Server) handleReportRunStart(w http.ResponseWriter, r *http.Request) {
 			})
 		case result.Insufficient:
 			writeReportJSON(w, http.StatusOK, map[string]any{
-				"status":         "insufficient",
-				"report_date":    result.ReportDate,
-				"distinct_words": result.DistinctWords,
-				"required_words": result.RequiredWords,
-				"message":        insufficientMessage(result),
-				"recall_url":     "/recall",
+				"status":           "insufficient",
+				"report_date":      result.ReportDate,
+				"answer_count":     result.AnswerCount,
+				"required_answers": result.RequiredAnswers,
+				"message":          insufficientMessage(result),
+				"recall_url":       "/recall",
 			})
 		default:
 			writeReportJSON(w, http.StatusAccepted, map[string]any{
@@ -593,11 +600,11 @@ func (s *Server) reportStartFailed(w http.ResponseWriter, r *http.Request, dateS
 }
 
 func insufficientMessage(result report.StartResult) string {
-	need := result.RequiredWords - result.DistinctWords
+	need := result.RequiredAnswers - result.AnswerCount
 	if need < 0 {
 		need = 0
 	}
-	return fmt.Sprintf("今天练了 %d 个词，再练 %d 个就能生成报告。", result.DistinctWords, need)
+	return fmt.Sprintf("今天回忆了 %d 次，再练 %d 次就能生成报告。", result.AnswerCount, need)
 }
 
 // writeReportJSON writes one JSON API response.

@@ -8,10 +8,15 @@ import (
 	"time"
 )
 
-// AnswerWord applies a recall answer: it moves proficiency by one (clamped to
-// 1–10), stamps last_reviewed_at, bumps review_count, and appends a snapshot
-// to recall_logs in one transaction.
+// AnswerWord applies a recall answer for a legacy round with no round id.
 func (s *Store) AnswerWord(ctx context.Context, notebookID, wordID int64, known bool, now time.Time) (Word, RecallLog, error) {
+	return s.AnswerWordInRound(ctx, notebookID, wordID, known, "", now)
+}
+
+// AnswerWordInRound applies a recall answer: it moves proficiency by one
+// (clamped to 1–10), stamps last_reviewed_at, bumps review_count, and appends a
+// snapshot tagged with roundID to recall_logs in one transaction.
+func (s *Store) AnswerWordInRound(ctx context.Context, notebookID, wordID int64, known bool, roundID string, now time.Time) (Word, RecallLog, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Word{}, RecallLog{}, fmt.Errorf("begin: %w", err)
@@ -55,9 +60,9 @@ func (s *Store) AnswerWord(ctx context.Context, notebookID, wordID int64, known 
 	}
 	res, err := tx.ExecContext(ctx, `
 		INSERT INTO recall_logs
-		  (user_id, notebook_id, notebook_name, word_id, word, known, proficiency_after, review_count, reviewed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		userID, notebookID, notebookName, wordID, wordText, boolInt(known), newProficiency, newCount, stamp)
+		  (user_id, notebook_id, notebook_name, word_id, word, known, proficiency_after, review_count, reviewed_at, round_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		userID, notebookID, notebookName, wordID, wordText, boolInt(known), newProficiency, newCount, stamp, roundID)
 	if err != nil {
 		return Word{}, RecallLog{}, fmt.Errorf("insert recall log: %w", err)
 	}
@@ -85,6 +90,7 @@ func (s *Store) AnswerWord(ctx context.Context, notebookID, wordID int64, known 
 		ProficiencyAfter: newProficiency,
 		ReviewCount:      newCount,
 		ReviewedAt:       now.UTC(),
+		RoundID:          roundID,
 	}
 	return word, log, nil
 }

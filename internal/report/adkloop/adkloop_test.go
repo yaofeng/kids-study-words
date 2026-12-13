@@ -418,8 +418,8 @@ func TestLoopWithFakeOpenAIServer(t *testing.T) {
 	if !requests[0].Stream {
 		t.Error("first request did not ask for a stream")
 	}
-	if len(requests[0].Tools) != 8 {
-		t.Errorf("first request tools = %v, want exactly 8", requests[0].Tools)
+	if len(requests[0].Tools) != 9 {
+		t.Errorf("first request tools = %v, want exactly 9", requests[0].Tools)
 	}
 	if !strings.Contains(requests[0].System, "write_report") ||
 		!strings.Contains(requests[0].System, loopTestDate) {

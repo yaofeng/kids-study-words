@@ -28,6 +28,7 @@ type AgentReportParams struct {
 
 	GeneratedAt     time.Time
 	Recommendations []ReportRecommendationWrite
+	Tips            []ReportTipWrite
 
 	ResultHash string
 }
@@ -137,6 +138,7 @@ func (s *Store) WriteAgentReport(ctx context.Context, p AgentReportParams) (Agen
 		Trigger:           p.Trigger,
 		GeneratedAt:       p.GeneratedAt,
 		Recommendations:   p.Recommendations,
+		Tips:              p.Tips,
 	})
 	if err != nil {
 		return AgentReportResult{}, err

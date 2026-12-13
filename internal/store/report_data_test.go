@@ -147,7 +147,7 @@ func TestLoadReportDataManualCutoff(t *testing.T) {
 	}
 }
 
-func TestLoadReportDataDistinctWords(t *testing.T) {
+func TestLoadReportDataDistinctWordCount(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()
 	loc := time.FixedZone("CST", 8*3600)
@@ -828,5 +828,38 @@ func TestListWordsAtCutoffOrdersLikeAdded(t *testing.T) {
 	}
 	if len(words) != 2 || words[0].ID != second.ID || words[1].ID != first.ID {
 		t.Fatalf("words=%+v", words)
+	}
+}
+
+func TestReportDataIncludesPhoneticAndDefinition(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	loc := time.FixedZone("CST", 8*3600)
+	u, nb, err := st.CreateFirstUser(ctx, "parent", "hash", "默认生词本")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := st.AddWord(ctx, nb.ID, Word{
+		Word: "apple", Phonetic: "ˈæpəl", Translation: "苹果", Definition: "a round fruit",
+		AddedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, loc),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.AnswerWord(ctx, nb.ID, w.ID, false,
+		time.Date(2026, 12, 11, 10, 0, 0, 0, loc)); err != nil {
+		t.Fatal(err)
+	}
+	data, err := st.LoadReportData(ctx, u.ID, time.Date(2026, 12, 11, 0, 0, 0, 0, loc),
+		time.Date(2026, 12, 11, 23, 0, 0, 0, loc), loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data.Candidates) != 1 {
+		t.Fatalf("candidates=%+v", data.Candidates)
+	}
+	c := data.Candidates[0]
+	if c.Phonetic != "ˈæpəl" || c.Definition != "a round fruit" || c.Translation != "苹果" {
+		t.Fatalf("candidate snapshot=%+v", c)
 	}
 }

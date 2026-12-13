@@ -212,7 +212,7 @@ func TestReportRunStartUnchangedAndInsufficient(t *testing.T) {
 			return report.StartResult{ReportDate: p.Date, Unchanged: true, ReportURL: "/reports/" + p.Date}, nil
 		}
 		return report.StartResult{
-			ReportDate: p.Date, Insufficient: true, DistinctWords: 7, RequiredWords: 10,
+			ReportDate: p.Date, Insufficient: true, AnswerCount: 7, RequiredAnswers: 20,
 		}, nil
 	}
 	tc := newRunnerClient(t, runner)
@@ -238,20 +238,20 @@ func TestReportRunStartUnchangedAndInsufficient(t *testing.T) {
 		t.Fatalf("insufficient code=%d body=%s", resp.Code, resp.Body.String())
 	}
 	var insufficient struct {
-		Status        string `json:"status"`
-		DistinctWords int    `json:"distinct_words"`
-		RequiredWords int    `json:"required_words"`
-		Message       string `json:"message"`
-		RecallURL     string `json:"recall_url"`
+		Status          string `json:"status"`
+		AnswerCount     int    `json:"answer_count"`
+		RequiredAnswers int    `json:"required_answers"`
+		Message         string `json:"message"`
+		RecallURL       string `json:"recall_url"`
 	}
 	if err := json.Unmarshal(resp.Body.Bytes(), &insufficient); err != nil {
 		t.Fatal(err)
 	}
-	if insufficient.Status != "insufficient" || insufficient.DistinctWords != 7 ||
-		insufficient.RequiredWords != 10 || insufficient.RecallURL != "/recall" {
+	if insufficient.Status != "insufficient" || insufficient.AnswerCount != 7 ||
+		insufficient.RequiredAnswers != 20 || insufficient.RecallURL != "/recall" {
 		t.Fatalf("insufficient=%+v", insufficient)
 	}
-	if !strings.Contains(insufficient.Message, "再练 3 个") {
+	if !strings.Contains(insufficient.Message, "再练 13 次") {
 		t.Fatalf("message=%q", insufficient.Message)
 	}
 
@@ -266,7 +266,7 @@ func TestReportRunStartUnchangedAndInsufficient(t *testing.T) {
 	resp = tc.postForm("/reports/2026-12-12/runs", url.Values{})
 	body := resp.Body.String()
 	if resp.Code != http.StatusOK ||
-		!strings.Contains(body, "今天练了 7 个词，再练 3 个就能生成报告。") ||
+		!strings.Contains(body, "今天回忆了 7 次，再练 13 次就能生成报告。") ||
 		!strings.Contains(body, `href="/recall"`) {
 		t.Fatalf("insufficient form code=%d body=%s", resp.Code, body)
 	}

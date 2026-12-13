@@ -171,3 +171,18 @@ func TestManagerRevealModeRejectsStaleWord(t *testing.T) {
 		t.Fatalf("state=%+v err=%v", st, err)
 	}
 }
+
+func TestManagerRoundIDStableWithinRoundAndNewOnStart(t *testing.T) {
+	m := NewManager()
+	a := m.Start(1, 10, store.RecallScope{Kind: store.ScopeAll}, 20, 1)
+	if a.RoundID == "" {
+		t.Fatal("round id must not be empty")
+	}
+	if got := m.Snapshot(1).RoundID; got != a.RoundID {
+		t.Fatalf("snapshot round id = %q, want %q", got, a.RoundID)
+	}
+	b := m.Start(1, 10, store.RecallScope{Kind: store.ScopeAll}, 20, 1)
+	if b.RoundID == a.RoundID {
+		t.Fatal("a new round must get a new round id")
+	}
+}

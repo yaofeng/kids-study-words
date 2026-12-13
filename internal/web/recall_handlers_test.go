@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -67,6 +68,9 @@ func TestKnownAnswerRevealsMeaningAndIncrements(t *testing.T) {
 	if len(logs) != 1 || !logs[0].Known {
 		t.Fatalf("logs=%+v", logs)
 	}
+	if logs[0].RoundID == "" {
+		t.Fatalf("answer log has no round id: %+v", logs[0])
+	}
 }
 
 func TestDoubleAnswerIsRejected(t *testing.T) {
@@ -90,6 +94,23 @@ func TestDoubleAnswerIsRejected(t *testing.T) {
 	}
 }
 
+// requireSummaryURLRound parses a summary redirect and checks its stats plus a
+// non-empty round id, so the summary can be scoped to the round just played.
+func requireSummaryURLRound(t *testing.T, raw string, known, unknown int) {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("summary url %q: %v", raw, err)
+	}
+	q := u.Query()
+	if q.Get("known") != strconv.Itoa(known) || q.Get("unknown") != strconv.Itoa(unknown) {
+		t.Fatalf("summary url stats = %q", raw)
+	}
+	if q.Get("round") == "" {
+		t.Fatalf("summary url has no round: %q", raw)
+	}
+}
+
 func TestEndSummaryCounts(t *testing.T) {
 	tc := newAuthedTestClient(t)
 	a := tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
@@ -108,9 +129,7 @@ func TestEndSummaryCounts(t *testing.T) {
 		t.Fatalf("code=%d", resp.Code)
 	}
 	loc := resp.Header().Get("Location")
-	if !strings.Contains(loc, "known=1") || !strings.Contains(loc, "unknown=1") {
-		t.Fatalf("location=%s", loc)
-	}
+	requireSummaryURLRound(t, loc, 1, 1)
 	body := tc.get(loc).Body.String()
 	if !strings.Contains(body, "认识 1") || !strings.Contains(body, "不认识 1") {
 		t.Fatalf("body=%s", body)
@@ -272,9 +291,10 @@ func TestRecallMode1AutoEndsAtGoal(t *testing.T) {
 	answerAlternating(t, tc, a, b, 20)
 	// 非 htmx 客户端：303 + Location，且绝不夹带 HX-Redirect。
 	resp := tc.postForm(fmt.Sprintf("/recall/%d/next", tc.notebook.ID), url.Values{})
-	if resp.Code != http.StatusSeeOther || !strings.Contains(resp.Header().Get("Location"), "/summary?known=1&unknown=19") {
+	if resp.Code != http.StatusSeeOther {
 		t.Fatalf("code=%d location=%q", resp.Code, resp.Header().Get("Location"))
 	}
+	requireSummaryURLRound(t, resp.Header().Get("Location"), 1, 19)
 	if hx := resp.Header().Get("HX-Redirect"); hx != "" {
 		t.Fatalf("plain request must not get HX-Redirect, got %q", hx)
 	}
@@ -294,9 +314,10 @@ func TestRecallAutoEndHtmxChannel(t *testing.T) {
 	// htmx 通道：200 + HX-Redirect，绝不返回 303 —— XHR 会静默跟随 303，
 	// htmx 就永远收不到 HX-Redirect，会把总结页嵌进卡片位。
 	resp := postFormHX(t, tc, fmt.Sprintf("/recall/%d/next", tc.notebook.ID), url.Values{})
-	if resp.Code != http.StatusOK || !strings.Contains(resp.Header().Get("HX-Redirect"), "/summary?known=1&unknown=19") {
+	if resp.Code != http.StatusOK {
 		t.Fatalf("code=%d hx-redirect=%q", resp.Code, resp.Header().Get("HX-Redirect"))
 	}
+	requireSummaryURLRound(t, resp.Header().Get("HX-Redirect"), 1, 19)
 	if loc := resp.Header().Get("Location"); loc != "" {
 		t.Fatalf("htmx response must not carry Location, got %q", loc)
 	}
@@ -342,6 +363,30 @@ func TestRecallMode2RevealShowsMeaningWithoutCounting(t *testing.T) {
 	}
 }
 
+// TestRevealModeRevealDoesNotCreateAnswer pins that "先看释义" writes no recall
+// log, so a reveal can never count toward the daily report threshold.
+func TestRevealModeRevealDoesNotCreateAnswer(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	a := tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
+	startMode2(t, tc, "40")
+	before, err := tc.store.ListRecallLogs(context.Background(), tc.user.ID, nil, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := tc.postForm(fmt.Sprintf("/recall/%d/reveal", tc.notebook.ID),
+		url.Values{"word_id": {fmt.Sprint(a.ID)}})
+	if resp.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", resp.Code, resp.Body.String())
+	}
+	after, err := tc.store.ListRecallLogs(context.Background(), tc.user.ID, nil, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != len(before) {
+		t.Fatalf("reveal created %d recall logs, want %d", len(after)-len(before), len(before))
+	}
+}
+
 func TestRecallMode2AnswerAdvancesCard(t *testing.T) {
 	tc := newAuthedTestClient(t)
 	a := tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
@@ -363,9 +408,10 @@ func TestRecallMode2AutoEndsAtGoal(t *testing.T) {
 	// 响应即 200 + HX-Redirect 跳总结页（绝不内联总结页）。
 	answerAlternating(t, tc, a, b, 19)
 	hx := postFormHX(t, tc, fmt.Sprintf("/recall/%d/answer", tc.notebook.ID), url.Values{"word_id": {fmt.Sprint(b.ID)}, "known": {"0"}})
-	if hx.Code != http.StatusOK || !strings.Contains(hx.Header().Get("HX-Redirect"), "/summary?known=1&unknown=19") {
+	if hx.Code != http.StatusOK {
 		t.Fatalf("code=%d hx-redirect=%q", hx.Code, hx.Header().Get("HX-Redirect"))
 	}
+	requireSummaryURLRound(t, hx.Header().Get("HX-Redirect"), 1, 19)
 	// 旧轮必须已 Reset：直访卡片页得到全新兜底轮。
 	if body := tc.get(fmt.Sprintf("/recall/%d", tc.notebook.ID)).Body.String(); !strings.Contains(body, "已回忆 0 词") {
 		t.Fatalf("round not reset: %s", body)

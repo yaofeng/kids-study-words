@@ -28,8 +28,8 @@ func newCoordinatorStore(t *testing.T) *store.Store {
 	return st
 }
 
-// seedCoordinatorUser creates one user, one notebook and n words answered once
-// each on the report day before every cutoff used by the tests.
+// seedCoordinatorUser creates one user, one notebook and n words answered
+// twice each on the report day, so n distinct words produce 2n recall answers.
 func seedCoordinatorUser(t *testing.T, st *store.Store, n int) (store.User, store.Notebook, []store.Word, *time.Location) {
 	t.Helper()
 	loc := time.FixedZone("CST", 8*3600)
@@ -47,9 +47,11 @@ func seedCoordinatorUser(t *testing.T, st *store.Store, n int) (store.User, stor
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := st.AnswerWord(ctx, nb.ID, w.ID, true,
-			time.Date(2026, 12, 11, 10, i, 0, 0, loc)); err != nil {
-			t.Fatal(err)
+		at := time.Date(2026, 12, 11, 10, i, 0, 0, loc)
+		for _, answeredAt := range []time.Time{at, at.Add(time.Minute)} {
+			if _, _, err := st.AnswerWord(ctx, nb.ID, w.ID, true, answeredAt); err != nil {
+				t.Fatal(err)
+			}
 		}
 		words = append(words, w)
 	}
@@ -457,7 +459,7 @@ func TestStartManualInsufficientCreatesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res.Insufficient || res.DistinctWords != 9 || res.RequiredWords != MinDistinctWords ||
+	if !res.Insufficient || res.AnswerCount != 18 || res.RequiredAnswers != 20 ||
 		res.RunID != "" || res.Unchanged {
 		t.Fatalf("result = %+v, want manual insufficient with no run", res)
 	}
@@ -485,7 +487,7 @@ func TestStartScheduledInsufficientRecordsSkippedRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res.Insufficient || res.DistinctWords != 9 || res.RunID == "" {
+	if !res.Insufficient || res.AnswerCount != 18 || res.RequiredAnswers != 20 || res.RunID == "" {
 		t.Fatalf("result = %+v, want scheduled insufficient with a run record", res)
 	}
 	run, err := st.ReportRunByRunID(context.Background(), u.ID, res.RunID)
@@ -504,6 +506,70 @@ func TestStartScheduledInsufficientRecordsSkippedRun(t *testing.T) {
 	}
 	if loop.callCount() != 0 {
 		t.Fatalf("agent loop called for an insufficient scheduled start")
+	}
+}
+
+// TestStartManualTwentyAnswersStartsRun pins the boundary: 20 answers (10
+// words answered twice each) meet the daily report threshold.
+func TestStartManualTwentyAnswersStartsRun(t *testing.T) {
+	st := newCoordinatorStore(t)
+	u, _, _, loc := seedCoordinatorUser(t, st, 10) // 10 words × 2 answers = 20
+	now := time.Date(2026, 12, 11, 23, 0, 0, 0, loc)
+	loop := &coordinatorFakeLoop{}
+	coord := newCoordinatorForTest(st, loop, loc, func() time.Time { return now }, CoordinatorOptions{})
+	res, err := coord.Start(context.Background(), StartParams{UserID: u.ID, Date: coordDate, Trigger: TriggerManual, Now: now})
+	if err != nil || res.Insufficient || res.RunID == "" {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if res.AnswerCount != 20 || res.RequiredAnswers != MinRecallAnswers {
+		t.Fatalf("result = %+v, want 20 of 20 answers", res)
+	}
+}
+
+// TestSameWordAnsweredTwentyTimesMeetsThreshold pins that the threshold counts
+// recall answers, not distinct words: one word answered 20 times is enough.
+func TestSameWordAnsweredTwentyTimesMeetsThreshold(t *testing.T) {
+	st := newCoordinatorStore(t)
+	ctx := context.Background()
+	loc := time.FixedZone("CST", 8*3600)
+	u, nb, err := st.CreateFirstUser(ctx, "parent", "hash", "默认生词本")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := st.AddWord(ctx, nb.ID, store.Word{
+		Word: "apple", Translation: "释义",
+		AddedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, loc),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 11, 10, 0, 0, 0, loc)
+	for i := 0; i < 20; i++ {
+		if _, _, err := st.AnswerWord(ctx, nb.ID, w.ID, true,
+			base.Add(time.Duration(i)*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reportDate := time.Date(2026, 12, 11, 0, 0, 0, 0, loc)
+	now := time.Date(2026, 12, 11, 23, 0, 0, 0, loc)
+	data, err := st.LoadReportData(ctx, u.ID, reportDate, now, loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data.Stats.AnswerCount != 20 || data.Stats.DistinctWordCount != 1 {
+		t.Fatalf("stats = %+v, want 20 answers from 1 distinct word", data.Stats)
+	}
+	loop := &coordinatorFakeLoop{}
+	coord := newCoordinatorForTest(st, loop, loc, func() time.Time { return now }, CoordinatorOptions{})
+	res, err := coord.Start(ctx, StartParams{UserID: u.ID, Date: coordDate, Trigger: TriggerManual, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Insufficient || res.RunID == "" {
+		t.Fatalf("res=%+v, want a run once one word has been answered 20 times", res)
+	}
+	if res.AnswerCount != 20 || res.RequiredAnswers != MinRecallAnswers {
+		t.Fatalf("result = %+v, want 20 of 20 answers", res)
 	}
 }
 

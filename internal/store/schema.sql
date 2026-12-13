@@ -53,10 +53,28 @@ CREATE TABLE IF NOT EXISTS recall_logs (
   known             INTEGER NOT NULL,
   proficiency_after INTEGER NOT NULL,
   review_count      INTEGER NOT NULL,
-  reviewed_at       TEXT NOT NULL
+  reviewed_at       TEXT NOT NULL,
+  round_id          TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS recall_logs_user_time ON recall_logs(user_id, reviewed_at DESC);
+
+CREATE TABLE IF NOT EXISTS recall_summaries (
+  round_id       TEXT PRIMARY KEY,
+  user_id        INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  notebook_id    INTEGER NOT NULL REFERENCES notebooks(id) ON DELETE CASCADE,
+  status         TEXT NOT NULL,
+  comment        TEXT NOT NULL DEFAULT '',
+  tips_json      TEXT NOT NULL DEFAULT '[]',
+  model          TEXT NOT NULL DEFAULT '',
+  prompt_version TEXT NOT NULL DEFAULT '',
+  attempt_count  INTEGER NOT NULL DEFAULT 0,
+  last_error     TEXT NOT NULL DEFAULT '',
+  started_at     TEXT NOT NULL,
+  generated_at   TEXT
+);
+CREATE INDEX IF NOT EXISTS recall_summaries_user_time
+  ON recall_summaries(user_id, started_at DESC);
 
 CREATE TABLE IF NOT EXISTS ai_example_cache (
   word_lower TEXT PRIMARY KEY,
@@ -129,6 +147,20 @@ CREATE TABLE IF NOT EXISTS report_recommendations (
   position      INTEGER NOT NULL,
   UNIQUE (report_id, notebook_id, word_id)
 );
+
+CREATE TABLE IF NOT EXISTS report_tips (
+  id            INTEGER PRIMARY KEY,
+  report_id     INTEGER NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+  notebook_id   INTEGER REFERENCES notebooks(id) ON DELETE SET NULL,
+  notebook_name TEXT NOT NULL,
+  word_id       INTEGER REFERENCES words(id) ON DELETE SET NULL,
+  word          TEXT NOT NULL,
+  phonetic      TEXT NOT NULL DEFAULT '',
+  translation   TEXT NOT NULL DEFAULT '',
+  tip           TEXT NOT NULL,
+  position      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS report_tips_report ON report_tips(report_id);
 
 CREATE INDEX IF NOT EXISTS reports_user_date ON reports(user_id, report_date DESC);
 CREATE INDEX IF NOT EXISTS report_recommendations_report ON report_recommendations(report_id);
