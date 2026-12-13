@@ -28,7 +28,7 @@ type RecallLogFilter struct {
 // recallLogColumns is the column list shared by recall log scans, in the order
 // scanRecallLog expects.
 const recallLogColumns = `id, user_id, notebook_id, notebook_name, word_id, word,
-	known, proficiency_after, review_count, reviewed_at`
+	known, proficiency_after, review_count, reviewed_at, round_id`
 
 // scanRecallLog scans one recall_logs row, converting nullable IDs and the
 // string timestamp.
@@ -39,7 +39,7 @@ func scanRecallLog(row interface{ Scan(...any) error }) (RecallLog, error) {
 	var known int
 	var reviewed string
 	if err := row.Scan(&l.ID, &l.UserID, &notebook, &l.NotebookName, &wordID, &l.Word,
-		&known, &l.ProficiencyAfter, &l.ReviewCount, &reviewed); err != nil {
+		&known, &l.ProficiencyAfter, &l.ReviewCount, &reviewed, &l.RoundID); err != nil {
 		return RecallLog{}, fmt.Errorf("scan recall log: %w", err)
 	}
 	if notebook.Valid {

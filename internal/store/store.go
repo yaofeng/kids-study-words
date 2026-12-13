@@ -67,6 +67,7 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	alters := []string{
 		`ALTER TABLE word_groups ADD COLUMN last_viewed_at TEXT`,
 		`ALTER TABLE word_groups ADD COLUMN is_system INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE recall_logs ADD COLUMN round_id TEXT NOT NULL DEFAULT ''`,
 	}
 	for _, stmt := range alters {
 		if _, err := db.ExecContext(ctx, stmt); err != nil &&

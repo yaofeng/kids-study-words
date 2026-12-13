@@ -75,11 +75,13 @@ func (s *Server) pickWord(words []store.Word, excludeID int64) *store.Word {
 }
 
 // summaryRedirectURL builds the summary redirect for a finished round, carrying
-// counts, scope, goal and mode so the summary's restart link can reuse them.
+// counts, scope, goal, mode and the round id so later steps can scope the
+// round summary to the answers of this round.
 func summaryRedirectURL(nb store.Notebook, st recall.State) string {
 	return "/recall/" + strconv.FormatInt(nb.ID, 10) + "/summary?known=" +
 		strconv.Itoa(st.Known) + "&unknown=" + strconv.Itoa(st.Unknown) +
 		"&goal=" + strconv.Itoa(st.Goal) + "&mode=" + strconv.Itoa(st.Mode) +
+		"&round=" + st.RoundID +
 		"&" + scopeQuery(st.Scope).Encode()
 }
 
@@ -197,7 +199,7 @@ func (s *Server) handleRecallAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	word, log, err := s.store.AnswerWord(r.Context(), nb.ID, wordID, known, s.now().UTC())
+	word, log, err := s.store.AnswerWordInRound(r.Context(), nb.ID, wordID, known, state.RoundID, s.now().UTC())
 	if err != nil {
 		s.recall.UndoAnswer(userID, wordID)
 		s.fail(w, r, err)

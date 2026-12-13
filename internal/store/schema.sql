@@ -53,7 +53,8 @@ CREATE TABLE IF NOT EXISTS recall_logs (
   known             INTEGER NOT NULL,
   proficiency_after INTEGER NOT NULL,
   review_count      INTEGER NOT NULL,
-  reviewed_at       TEXT NOT NULL
+  reviewed_at       TEXT NOT NULL,
+  round_id          TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS recall_logs_user_time ON recall_logs(user_id, reviewed_at DESC);

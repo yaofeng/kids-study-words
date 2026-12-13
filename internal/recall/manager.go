@@ -17,6 +17,7 @@ var (
 // State is a snapshot of one user's current recall round.
 type State struct {
 	NotebookID     int64
+	RoundID        string
 	Scope          store.RecallScope
 	Goal           int // cards to answer before the round auto-ends; 0 = unlimited
 	Mode           int // 1 = answer first (current flow); 2 = reveal meaning first
@@ -71,7 +72,7 @@ func (m *Manager) Start(userID, notebookID int64, scope store.RecallScope, goal,
 	scope.GroupIDs = append([]int64(nil), scope.GroupIDs...)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	s := &State{NotebookID: notebookID, Scope: scope, Goal: goal, Mode: mode, StartedAt: time.Now()}
+	s := &State{NotebookID: notebookID, RoundID: newRoundID(), Scope: scope, Goal: goal, Mode: mode, StartedAt: time.Now()}
 	m.states[userID] = s
 	return cloneState(s)
 }
@@ -84,6 +85,7 @@ func (m *Manager) Begin(userID, notebookID int64) State {
 	if s == nil || s.NotebookID != notebookID {
 		s = &State{
 			NotebookID: notebookID,
+			RoundID:    newRoundID(),
 			Scope:      store.RecallScope{Kind: store.ScopeAll},
 			StartedAt:  time.Now(),
 		}
@@ -105,7 +107,7 @@ func (m *Manager) SetLastWord(userID, wordID int64) {
 	defer m.mu.Unlock()
 	s := m.states[userID]
 	if s == nil {
-		s = &State{Scope: store.RecallScope{Kind: store.ScopeAll}, StartedAt: time.Now()}
+		s = &State{RoundID: newRoundID(), Scope: store.RecallScope{Kind: store.ScopeAll}, StartedAt: time.Now()}
 		m.states[userID] = s
 	}
 	s.LastWordID = wordID

@@ -440,7 +440,7 @@ func (s *Store) lastRecallLogsBeforeCutoff(ctx context.Context, notebookID int64
 	rows, err := s.db.QueryContext(ctx, `SELECT `+recallLogColumns+`
 		FROM (
 			SELECT l.id, l.user_id, l.notebook_id, l.notebook_name, l.word_id, l.word,
-			       l.known, l.proficiency_after, l.review_count, l.reviewed_at,
+			       l.known, l.proficiency_after, l.review_count, l.reviewed_at, l.round_id,
 			       ROW_NUMBER() OVER (
 			           PARTITION BY l.word_id
 			           ORDER BY l.reviewed_at DESC, l.id DESC
@@ -461,7 +461,7 @@ func (s *Store) firstRecallLogsFromCutoff(ctx context.Context, notebookID int64,
 	rows, err := s.db.QueryContext(ctx, `SELECT `+recallLogColumns+`
 		FROM (
 			SELECT l.id, l.user_id, l.notebook_id, l.notebook_name, l.word_id, l.word,
-			       l.known, l.proficiency_after, l.review_count, l.reviewed_at,
+			       l.known, l.proficiency_after, l.review_count, l.reviewed_at, l.round_id,
 			       ROW_NUMBER() OVER (
 			           PARTITION BY l.word_id
 			           ORDER BY l.reviewed_at ASC, l.id ASC
