@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestComposePassesAITimeoutEnv(t *testing.T) {
+func TestComposePassesReportAgentEnv(t *testing.T) {
 	compose, err := os.ReadFile("docker-compose.yml")
 	if err != nil {
 		t.Fatal(err)
@@ -15,23 +15,26 @@ func TestComposePassesAITimeoutEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(compose), "AI_STREAM_HEADER_TIMEOUT: ${AI_STREAM_HEADER_TIMEOUT:-120s}") {
-		t.Error("docker-compose.yml should default AI_STREAM_HEADER_TIMEOUT to 120s")
+	readme, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(string(envExample), "AI_STREAM_HEADER_TIMEOUT=120s") {
-		t.Error(".env.example should document the 120s header timeout default")
-	}
-	for _, key := range []string{
-		"AI_REQUEST_TIMEOUT",
-		"AI_STREAM_HEADER_TIMEOUT",
-		"AI_STREAM_IDLE_TIMEOUT",
-		"AI_STREAM_TOTAL_TIMEOUT",
+	for _, tc := range []struct {
+		key          string
+		composeValue string
+		exampleValue string
+	}{
+		{"REPORT_AGENT_MAX_LLM_CALLS", "REPORT_AGENT_MAX_LLM_CALLS: ${REPORT_AGENT_MAX_LLM_CALLS:-24}", "REPORT_AGENT_MAX_LLM_CALLS=24"},
+		{"REPORT_AGENT_TIMEOUT", "REPORT_AGENT_TIMEOUT: ${REPORT_AGENT_TIMEOUT:-10m}", "REPORT_AGENT_TIMEOUT=10m"},
 	} {
-		if !strings.Contains(string(compose), key) {
-			t.Errorf("docker-compose.yml must pass %s into the container", key)
+		if !strings.Contains(string(compose), tc.composeValue) {
+			t.Errorf("docker-compose.yml should pass %s with its default", tc.key)
 		}
-		if !strings.Contains(string(envExample), key) {
-			t.Errorf(".env.example must document %s", key)
+		if !strings.Contains(string(envExample), tc.exampleValue) {
+			t.Errorf(".env.example should document %s and its default", tc.key)
+		}
+		if !strings.Contains(string(readme), tc.key) {
+			t.Errorf("README.md should document %s", tc.key)
 		}
 	}
 }

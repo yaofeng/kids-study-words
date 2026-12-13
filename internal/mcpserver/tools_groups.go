@@ -10,6 +10,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/yaofeng/kids-study-words/internal/report"
 	"github.com/yaofeng/kids-study-words/internal/store"
 )
 
@@ -200,70 +201,38 @@ func registerGroupTools(s *mcp.Server, cfg Config, userID int64) {
 		Name:        "list_groups",
 		Description: "列出某个生词本里的全部分组。",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ListGroupsInput) (*mcp.CallToolResult, ListGroupsOutput, error) {
-		nb, err := loadMCPNotebook(ctx, cfg, userID, in.NotebookID)
+		groups, err := report.NewToolbox(cfg.Store, report.Scope{UserID: userID, Loc: cfg.Location}).
+			ListGroups(ctx, in.NotebookID)
 		if err != nil {
-			return nil, ListGroupsOutput{}, err
-		}
-		groups, err := cfg.Store.ListWordGroups(ctx, nb.ID)
-		if err != nil {
-			slog.Error("list_groups", "user_id", userID, "notebook_id", nb.ID, "err", err)
+			if errors.Is(err, report.ErrNotebookNotFound) {
+				return nil, ListGroupsOutput{}, err
+			}
+			slog.Error("list_groups", "user_id", userID, "notebook_id", in.NotebookID, "err", err)
 			return nil, ListGroupsOutput{}, fmt.Errorf("读取分组失败，请稍后重试")
 		}
-		out := ListGroupsOutput{Groups: make([]GroupInfo, 0, len(groups))}
-		for _, g := range groups {
-			out.Groups = append(out.Groups, groupInfo(g))
-		}
-		return nil, out, nil
+		return nil, ListGroupsOutput{Groups: groups}, nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "get_group",
 		Description: "查看一个分组及其中的单词，支持分页。",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in GetGroupInput) (*mcp.CallToolResult, GetGroupOutput, error) {
-		g, err := loadMCPGroup(ctx, cfg, userID, in.GroupID)
+		page, err := report.NewToolbox(cfg.Store, report.Scope{UserID: userID, Loc: cfg.Location}).
+			GetGroup(ctx, in.GroupID, in.Limit, in.Offset)
 		if err != nil {
-			return nil, GetGroupOutput{}, err
+			if passthroughToolboxError(err) {
+				return nil, GetGroupOutput{}, err
+			}
+			slog.Error("get_group", "user_id", userID, "group_id", in.GroupID, "err", err)
+			return nil, GetGroupOutput{}, fmt.Errorf("读取分组失败，请稍后重试")
 		}
-
-		ids, err := cfg.Store.GroupWordIDs(ctx, userID, g.ID)
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, GetGroupOutput{}, fmt.Errorf("分组不存在")
-		}
-		if err != nil {
-			slog.Error("get_group: group word ids", "user_id", userID, "group_id", g.ID, "err", err)
-			return nil, GetGroupOutput{}, fmt.Errorf("读取分组单词失败，请稍后重试")
-		}
-
-		words, err := cfg.Store.ListWords(ctx, g.NotebookID, "added")
-		if err != nil {
-			slog.Error("get_group: list words", "user_id", userID, "group_id", g.ID, "notebook_id", g.NotebookID, "err", err)
-			return nil, GetGroupOutput{}, fmt.Errorf("读取生词失败，请稍后重试")
-		}
-		filtered := filterByGroup(words, ids)
-
-		memberships, err := cfg.Store.GroupMemberships(ctx, g.NotebookID)
-		if err != nil {
-			slog.Warn("get_group: group memberships", "notebook_id", g.NotebookID, "err", err)
-			memberships = nil
-		}
-
-		total := len(filtered)
-		start, end := paginate(total, in.Limit, in.Offset)
-		page := filtered[start:end]
-
-		out := GetGroupOutput{
-			Group:   groupInfo(g),
-			Words:   make([]WordInfo, 0, len(page)),
-			Total:   total,
-			HasMore: end < total,
-		}
-		if out.HasMore {
-			out.NextOffset = end
-		}
-		for _, w := range page {
-			out.Words = append(out.Words, wordInfo(w, memberships[w.ID]))
-		}
-		return nil, out, nil
+		return nil, GetGroupOutput{
+			Group:      page.Group,
+			Words:      page.Words,
+			Total:      page.Total,
+			HasMore:    page.HasMore,
+			NextOffset: page.NextOffset,
+		}, nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{

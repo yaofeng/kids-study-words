@@ -258,9 +258,9 @@ document.addEventListener('click', (event) => {
 });
 
 
-// Daily report: stream server-parsed field events as NDJSON. The server never
-// sends raw model JSON; every line is a small event object. Text is written
-// with textContent so model output is never interpreted as HTML.
+// Daily report: follow one agent run through the server's SSE endpoint. Every
+// event is a small product event; model output never reaches the browser raw,
+// and text is written with textContent so it is never interpreted as HTML.
 function reportCSRFToken() {
   try {
     const headers = JSON.parse(document.body.getAttribute('hx-headers') || '{}');
@@ -270,7 +270,7 @@ function reportCSRFToken() {
   }
 }
 
-// Elapsed-seconds counter shown while the report is being generated.
+// Elapsed-seconds counter shown while a run is live.
 let reportElapsedTimer = null;
 let reportElapsedStart = 0;
 
@@ -299,194 +299,288 @@ function hideReportElapsed() {
   if (el) el.hidden = true;
 }
 
-function startReportStream(url, force) {
+function reportLiveElements() {
   const live = document.getElementById('report-live');
-  if (!live) return;
-  const status = document.getElementById('report-live-status');
-  const hint = document.getElementById('report-live-hint');
-  const fields = document.getElementById('report-live-fields');
-  const actions = document.getElementById('report-live-actions');
-  const score = document.getElementById('report-live-score');
-  const learned = document.getElementById('report-live-learned');
-  const comment = document.getElementById('report-live-comment');
-  const nextStep = document.getElementById('report-live-next-step');
-  const recs = document.getElementById('report-live-recommendations');
-  const retryButton = live.querySelector('[data-report-retry]');
-  const goRecall = document.getElementById('report-live-go-recall');
-  const items = [];
+  if (!live) return null;
+  return {
+    live,
+    status: document.getElementById('report-live-status'),
+    text: document.getElementById('report-process-text'),
+    list: document.getElementById('report-process-live'),
+    stop: live.querySelector('[data-report-stop]'),
+    retry: live.querySelector('[data-report-retry]'),
+    goRecall: document.getElementById('report-live-go-recall'),
+  };
+}
 
-  if (status) status.textContent = '系统正在分析今天的学习情况，请稍后……';
-  if (status) status.hidden = false;
-  if (hint) hint.hidden = false;
-  startReportElapsed();
-  if (fields) fields.hidden = true;
-  if (actions) actions.hidden = true;
-  if (retryButton) retryButton.hidden = true;
-  if (goRecall) goRecall.hidden = true;
-  if (comment) comment.textContent = '';
-  if (nextStep) nextStep.textContent = '';
-  if (score) score.textContent = '';
-  if (learned) learned.textContent = '';
-  if (recs) recs.textContent = '';
+function reportFailureText(ev) {
+  switch (ev.code) {
+    case 'agent_budget_exceeded':
+      return '分析步骤超出上限，本次报告未完成，可重新生成。';
+    case 'timeout':
+      return '分析超时了，请稍后重新生成报告。';
+    case 'canceled':
+      return '本次生成已停止。';
+    case 'stale_cutoff':
+      return '已有更新的报告，本次结果未写入。';
+    default:
+      return ev.message || '分析失败了，请再试一次。';
+  }
+}
 
-  const target = force ? url + (url.includes('?') ? '&' : '?') + 'force=1' : url;
-  let stopped = false;
+// reportTimelineItem appends or updates one tool row in the live timeline.
+function reportTimelineItem(ui, ev, detail) {
+  if (!ui.list) return null;
+  let item = null;
+  if (ev.call_id) {
+    for (const li of ui.list.querySelectorAll('[data-call-id]')) {
+      if (li.dataset.callId === ev.call_id) {
+        item = {
+          li,
+          label: li.querySelector('.report-process-label'),
+          detail: li.querySelector('.report-process-detail'),
+        };
+      }
+    }
+  }
+  if (!item) {
+    const li = document.createElement('li');
+    li.className = 'report-process-item';
+    const label = document.createElement('span');
+    label.className = 'report-process-label';
+    const note = document.createElement('span');
+    note.className = 'report-process-detail';
+    li.append(label, note);
+    if (ev.call_id) li.dataset.callId = ev.call_id;
+    ui.list.appendChild(li);
+    item = { li, label, detail: note };
+  }
+  if (ev.tool) item.label.textContent = ev.tool;
+  item.detail.textContent = detail || '';
+  return item;
+}
 
-  const handle = (line) => {
+// reportEvents is the EventSource currently following a run, if any.
+let reportEvents = null;
+
+// reportCancelURL derives the stop endpoint from the stream URL of the run
+// being followed, so 停止本次生成 can never target a previous run.
+function reportCancelURL(streamURL) {
+  const match = /^(.*)\/events(?:\?[^#]*)?$/.exec(streamURL || '');
+  return match && match[1] ? match[1] + '/cancel' : '';
+}
+
+// applyReportCancelURL points the stop button at the run whose stream is now
+// being followed. It always rewrites the URL — even over a server-rendered one
+// — because a retry starts a new run on the same page.
+function applyReportCancelURL(ui, streamURL) {
+  if (!ui || !ui.live) return;
+  const cancelURL = reportCancelURL(streamURL);
+  if (cancelURL) {
+    ui.live.dataset.cancelUrl = cancelURL;
+  } else {
+    clearReportCancelURL(ui);
+  }
+}
+
+function clearReportCancelURL(ui) {
+  if (ui && ui.live) delete ui.live.dataset.cancelUrl;
+}
+
+function followReportRun(eventURL) {
+  const ui = reportLiveElements();
+  if (!ui || !eventURL) return;
+  applyReportCancelURL(ui, eventURL);
+  if (reportEvents) {
+    reportEvents.close();
+    reportEvents = null;
+  }
+  const doneURL = ui.live.dataset.doneUrl || '/reports';
+  let terminal = false;
+  const es = new EventSource(eventURL);
+  reportEvents = es;
+
+  es.onopen = () => {
+    if (terminal) return;
+    if (ui.status) ui.status.textContent = '正在分析…';
+    if (ui.stop) ui.stop.hidden = false;
+    startReportElapsed();
+  };
+
+  es.onmessage = (message) => {
+    if (terminal) return;
     let ev;
     try {
-      ev = JSON.parse(line);
+      ev = JSON.parse(message.data);
     } catch {
       return;
     }
     switch (ev.type) {
-      case 'score':
-        if (score) score.textContent = ev.value ?? 0;
-        if (hint) hint.hidden = true;
-        hideReportElapsed();
-        if (fields) fields.hidden = false;
+      case 'run_started':
+        if (ui.status) ui.status.textContent = '正在分析…';
+        if (ui.stop) ui.stop.hidden = false;
+        startReportElapsed();
         break;
-      case 'newly_learned_count':
-        if (learned) learned.textContent = ev.value ?? 0;
-        if (hint) hint.hidden = true;
-        hideReportElapsed();
-        if (fields) fields.hidden = false;
+      case 'text_delta':
+        if (ui.text) {
+          ui.text.hidden = false;
+          ui.text.textContent += ev.text || '';
+          ui.text.scrollTop = ui.text.scrollHeight;
+        }
         break;
-      case 'comment_delta':
-        if (comment) comment.textContent += ev.text;
+      case 'tool_call':
+        reportTimelineItem(ui, ev, ev.args_summary || '');
         break;
-      case 'next_step_delta':
-        if (nextStep) nextStep.textContent += ev.text;
-        break;
-      case 'recommendation_start': {
-        const li = document.createElement('li');
-        const label = document.createElement('strong');
-        label.textContent = (ev.notebook ? ev.notebook + '：' : '') + ev.word;
-        const reason = document.createElement('span');
-        reason.className = 'report-live-reason';
-        li.appendChild(label);
-        li.appendChild(reason);
-        if (recs) recs.appendChild(li);
-        items[ev.index] = { reason };
-        break;
-      }
-      case 'reason_delta': {
-        const item = items[ev.index];
-        if (item) item.reason.textContent += ev.text;
-        break;
-      }
-      case 'ping': {
-        const el = document.getElementById('report-live-elapsed');
-        if (el && !el.hidden && typeof ev.elapsed_s === 'number') {
-          el.textContent = '已等待 ' + ev.elapsed_s + ' 秒';
+      case 'tool_result': {
+        let detail = ev.result_summary || '';
+        if (ev.ok === true) detail = detail ? '成功 · ' + detail : '成功';
+        if (ev.ok === false) detail = detail ? '失败 · ' + detail : '失败';
+        const item = reportTimelineItem(ui, ev, detail);
+        if (item) {
+          item.li.classList.toggle('is-ok', ev.ok === true);
+          item.li.classList.toggle('is-failed', ev.ok === false);
         }
         break;
       }
-      case 'notice':
-        if (status) status.textContent = ev.message;
-        break;
-      case 'reset':
-        if (comment) comment.textContent = '';
-        if (nextStep) nextStep.textContent = '';
-        if (score) score.textContent = '';
-        if (learned) learned.textContent = '';
-        if (recs) recs.textContent = '';
-        items.length = 0;
-        if (fields) fields.hidden = true;
-        if (hint) hint.hidden = false;
-        startReportElapsed();
-        if (actions) actions.hidden = true;
-        if (retryButton) retryButton.hidden = true;
-        if (goRecall) goRecall.hidden = true;
-        if (status) status.textContent = '正在重新分析今天的学习情况…';
+      case 'report_saved':
+        if (ui.status) ui.status.textContent = '报告已保存';
         break;
       case 'done':
-        stopped = true;
+        terminal = true;
+        es.close();
+        reportEvents = null;
+        clearReportCancelURL(ui);
         hideReportElapsed();
-        window.location.assign(ev.redirect || live.dataset.doneUrl);
-        break;
-      case 'insufficient':
-        stopped = true;
-        if (status) status.textContent = '今天练了 ' + (ev.distinct_words ?? 0) + ' 个词，再练 ' + Math.max(0, (ev.required_words ?? 10) - (ev.distinct_words ?? 0)) + ' 个就能生成报告。';
-        if (fields) fields.hidden = true;
-        if (hint) hint.hidden = true;
-        hideReportElapsed();
-        if (actions) actions.hidden = false;
-        if (goRecall) goRecall.hidden = false;
-        if (retryButton) retryButton.hidden = true;
+        if (ui.stop) ui.stop.hidden = true;
+        window.location.assign(doneURL);
         break;
       case 'error':
-        stopped = true;
-        if (status) status.textContent = ev.message || '分析失败了，请再试一次。';
-        if (fields) fields.hidden = true;
-        if (hint) hint.hidden = true;
+        terminal = true;
+        es.close();
+        reportEvents = null;
+        clearReportCancelURL(ui);
         hideReportElapsed();
-        if (actions) actions.hidden = false;
-        if (retryButton) retryButton.hidden = false;
-        if (goRecall) goRecall.hidden = true;
+        if (ui.stop) ui.stop.hidden = true;
+        if (ev.code === 'stale_cutoff') {
+          // A newer report exists; show it instead of a failure banner.
+          window.location.assign(doneURL);
+          return;
+        }
+        if (ui.status) ui.status.textContent = reportFailureText(ev);
+        if (ui.retry) ui.retry.hidden = false;
         break;
     }
   };
 
-  const fail = () => {
-    if (stopped) return;
-    stopped = true;
-    if (status) status.textContent = '分析失败了，请再试一次。';
-    if (fields) fields.hidden = true;
-    if (hint) hint.hidden = true;
-    hideReportElapsed();
-    if (actions) actions.hidden = false;
-    if (retryButton) retryButton.hidden = false;
-    if (goRecall) goRecall.hidden = true;
+  // EventSource reconnects with Last-Event-ID on its own; only surface the
+  // interruption. A terminal event always closes the stream first, so this
+  // handler cannot resurrect a finished run.
+  es.onerror = () => {
+    if (terminal) {
+      es.close();
+      return;
+    }
+    if (ui.status) ui.status.textContent = '连接中断，正在重连…';
   };
+}
 
-  fetch(target, {
-    method: 'POST',
-    headers: { 'X-CSRF-Token': reportCSRFToken(), 'Accept': 'application/x-ndjson' },
-  }).then((response) => {
-    if (!response.ok || !response.body) throw new Error('report stream failed');
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    const pump = () => reader.read().then(({ done, value }) => {
-      if (done) {
-        if (!stopped && buffer.trim()) handle(buffer.trim());
-        return;
-      }
-      buffer += decoder.decode(value, { stream: true });
-      let newline;
-      while (!stopped && (newline = buffer.indexOf('\n')) >= 0) {
-        const line = buffer.slice(0, newline).trim();
-        buffer = buffer.slice(newline + 1);
-        if (line) handle(line);
-      }
-      if (stopped) {
-        reader.cancel().catch(() => {});
-        return;
-      }
-      return pump();
+// startReportRun asks the server to start or reuse a run, then follows it.
+async function startReportRun(startURL, force) {
+  const ui = reportLiveElements();
+  if (!ui || !startURL) return;
+  if (ui.status) ui.status.textContent = '正在分析…';
+  if (ui.retry) ui.retry.hidden = true;
+  if (ui.goRecall) ui.goRecall.hidden = true;
+  startReportElapsed();
+
+  const target = force ? startURL + (startURL.includes('?') ? '&' : '?') + 'force=1' : startURL;
+  try {
+    const response = await fetch(target, {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': reportCSRFToken(), 'Accept': 'application/json' },
     });
-    return pump();
-  }).catch(fail);
+    if (!response.ok) throw new Error('report start failed');
+    const data = await response.json();
+    if (data.status === 'unchanged') {
+      window.location.assign(data.report_url || ui.live.dataset.doneUrl);
+      return;
+    }
+    if (data.status === 'insufficient') {
+      hideReportElapsed();
+      clearReportCancelURL(ui);
+      if (ui.stop) ui.stop.hidden = true;
+      if (ui.status) ui.status.textContent = data.message || '练习的单词还不够生成报告。';
+      if (ui.retry) ui.retry.hidden = true;
+      if (ui.goRecall) ui.goRecall.hidden = false;
+      return;
+    }
+    if (data.stream_url) {
+      // followReportRun rewrites the cancel URL from this run's stream URL,
+      // replacing any endpoint left over from the previous run.
+      if (ui.stop) ui.stop.hidden = false;
+      followReportRun(data.stream_url);
+      return;
+    }
+    window.location.assign(data.report_url || ui.live.dataset.doneUrl);
+  } catch {
+    hideReportElapsed();
+    clearReportCancelURL(ui);
+    if (ui.stop) ui.stop.hidden = true;
+    if (ui.status) ui.status.textContent = '启动分析失败，请稍后再试。';
+    if (ui.retry) ui.retry.hidden = false;
+  }
 }
 
 const reportLive = document.getElementById('report-live');
-if (reportLive && reportLive.dataset.autostart === '1') {
-  startReportStream(reportLive.dataset.streamUrl, false);
+if (reportLive) {
+  if (reportLive.dataset.eventUrl) {
+    followReportRun(reportLive.dataset.eventUrl);
+  } else if (reportLive.dataset.autostart === '1') {
+    startReportRun(reportLive.dataset.startUrl, false);
+  }
 }
 
-document.addEventListener('click', (event) => {
-  const retry = event.target.closest('[data-report-retry]');
-  if (!retry) return;
-  const live = document.getElementById('report-live');
-  if (live) startReportStream(live.dataset.streamUrl, true);
+// A generate/regenerate form posts natively unless the page is already showing
+// the live area; then the run is started in place.
+document.addEventListener('submit', (event) => {
+  const form = event.target.closest('[data-report-start]');
+  if (!form) return;
+  const ui = reportLiveElements();
+  if (!ui) return;
+  event.preventDefault();
+  const force = form.querySelector('input[name="force"]') !== null;
+  startReportRun(form.getAttribute('action'), force);
 });
 
-document.addEventListener('submit', (event) => {
-  const form = event.target.closest('[data-report-generate]');
-  if (!form) return;
-  const live = document.getElementById('report-live');
-  if (!live) return; // no JS streaming UI: let the plain form POST fall back
-  event.preventDefault();
-  startReportStream(form.action, form.querySelector('input[name="force"]') !== null);
+document.addEventListener('click', async (event) => {
+  const retry = event.target.closest('[data-report-retry]');
+  if (retry) {
+    const ui = reportLiveElements();
+    if (ui) startReportRun(ui.live.dataset.startUrl, true);
+    return;
+  }
+
+  const stop = event.target.closest('[data-report-stop]');
+  if (!stop) return;
+  const ui = reportLiveElements();
+  if (!ui || !ui.live.dataset.cancelUrl) return;
+  stop.disabled = true;
+  try {
+    const response = await fetch(ui.live.dataset.cancelUrl, {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': reportCSRFToken() },
+    });
+    if (response.ok || response.status === 409) {
+      clearReportCancelURL(ui);
+      stop.hidden = true;
+      hideReportElapsed();
+      if (reportEvents) {
+        reportEvents.close();
+        reportEvents = null;
+      }
+      if (ui.status) ui.status.textContent = '本次生成已停止。';
+    }
+  } finally {
+    stop.disabled = false;
+  }
 });

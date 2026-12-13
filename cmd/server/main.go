@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -20,6 +21,7 @@ import (
 	"github.com/yaofeng/kids-study-words/internal/config"
 	"github.com/yaofeng/kids-study-words/internal/dict"
 	"github.com/yaofeng/kids-study-words/internal/report"
+	"github.com/yaofeng/kids-study-words/internal/report/adkloop"
 	"github.com/yaofeng/kids-study-words/internal/store"
 	"github.com/yaofeng/kids-study-words/internal/web"
 	"golang.org/x/term"
@@ -136,31 +138,51 @@ func readPassword(prompt string) (string, error) {
 	return strings.TrimRight(line, "\r\n"), nil
 }
 
-// newReportGenerator builds the generator shared by the nightly scheduler and
-// the manual trigger. It returns nil unless AI is fully configured.
-func newReportGenerator(cfg config.Config, st *store.Store, now func() time.Time) *report.Generator {
-	// No whole-request http.Client.Timeout: a report stream is long, and the
-	// generator bounds it with the streaming total/idle timeouts instead.
-	client := ai.NewWithOptions(cfg.AIBaseURL, cfg.AIAPIKey, cfg.AIModel, ai.ClientOptions{
-		ResponseHeaderTimeout: cfg.AIStreamHeaderTimeout,
-		IdleTimeout:           cfg.AIStreamIdleTimeout,
-	})
-	if !client.Enabled() {
-		return nil
+// Report agent defaults. The run timeout is configurable through
+// REPORT_AGENT_TIMEOUT; a run is considered stale after max(15m, timeout+5m).
+const (
+	minReportRunStaleAfter   = 15 * time.Minute
+	reportRunStaleAfterSlack = 5 * time.Minute
+)
+
+// newReportAgent builds the Coordinator shared by the report page and the
+// nightly scheduler. It returns nil unless AI is fully configured; constructing
+// the ADK loop never contacts the provider.
+func newReportAgent(cfg config.Config, st *store.Store, now func() time.Time) (web.ReportRunner, error) {
+	if cfg.AIBaseURL == "" || cfg.AIAPIKey == "" || cfg.AIModel == "" {
+		return nil, nil
 	}
-	return report.NewGeneratorWithTimeouts(st, client, cfg.Location, now,
-		cfg.AIRequestTimeout, cfg.AIStreamTotalTimeout)
+	loop, err := adkloop.New(adkloop.Config{
+		BaseURL:     cfg.AIBaseURL,
+		APIKey:      cfg.AIAPIKey,
+		Model:       cfg.AIModel,
+		Location:    cfg.Location,
+		MaxLLMCalls: cfg.ReportAgentMaxLLMCalls,
+	})
+	if err != nil {
+		return nil, err
+	}
+	timeout := cfg.ReportAgentTimeout
+	staleAfter := minReportRunStaleAfter
+	if candidate := timeout + reportRunStaleAfterSlack; candidate > staleAfter {
+		staleAfter = candidate
+	}
+	return report.NewCoordinator(st, loop, cfg.Location, now, report.CoordinatorOptions{
+		Model:         cfg.AIModel,
+		Timeout:       timeout,
+		RunStaleAfter: staleAfter,
+	}), nil
 }
 
 // buildWebOptions keeps the serve-time options in one testable place so the
-// report generator cannot be dropped from the web wiring.
+// report agent cannot be dropped from the web wiring.
 func buildWebOptions(cfg config.Config, st *store.Store, d web.Dictionary, version string,
-	exampleAI web.ExampleAI, reportGen web.ReportGenerator) web.Options {
+	exampleAI web.ExampleAI, reportAgent web.ReportRunner) web.Options {
 	return web.Options{
 		Store:        st,
 		Dict:         d,
 		AI:           exampleAI,
-		ReportGen:    reportGen,
+		ReportAgent:  reportAgent,
 		Location:     cfg.Location,
 		Version:      version,
 		CookieSecure: cfg.CookieSecure,
@@ -183,6 +205,15 @@ func serve() error {
 	}
 	defer st.Close()
 
+	// A run left 'running' by a previous process can never finish. Fail it
+	// before the scheduler or the web server can attach to it; a cleanup
+	// failure is logged but must not keep the server down.
+	if n, err := st.MarkInterruptedReportRuns(ctx); err != nil {
+		slog.Error("report runs: mark interrupted at startup", "err", err)
+	} else if n > 0 {
+		slog.Info("report runs: marked interrupted at startup", "count", n)
+	}
+
 	d, err := dict.Open(cfg.DictPath)
 	if err != nil {
 		return fmt.Errorf("dict.db not found at %s; run \"make dict\" or use the Docker image: %w", cfg.DictPath, err)
@@ -194,16 +225,17 @@ func serve() error {
 		exampleAI = client
 	}
 
-	// One generator serves both the nightly scheduler and the manual trigger.
-	// Without a fully configured AI client neither is started.
-	reportGen := newReportGenerator(cfg, st, time.Now)
-	var reportGenIface web.ReportGenerator
-	if reportGen != nil {
-		reportGenIface = reportGen
-		go report.NewScheduler(st, reportGen, cfg.Location, true, time.Now).Run(ctx)
+	// The nightly scheduler and the page's run API share one Coordinator, so
+	// both use the same run lifecycle.
+	reportAgent, err := newReportAgent(cfg, st, time.Now)
+	if err != nil {
+		return fmt.Errorf("报告 Agent 初始化失败: %w", err)
+	}
+	if reportAgent != nil {
+		go report.NewScheduler(st, reportAgent, cfg.Location, true, time.Now).Run(ctx)
 	}
 
-	app, err := web.New(buildWebOptions(cfg, st, d, version, exampleAI, reportGenIface))
+	app, err := web.New(buildWebOptions(cfg, st, d, version, exampleAI, reportAgent))
 	if err != nil {
 		return err
 	}

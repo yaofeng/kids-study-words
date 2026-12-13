@@ -11,6 +11,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/yaofeng/kids-study-words/internal/dict"
+	"github.com/yaofeng/kids-study-words/internal/report"
 	"github.com/yaofeng/kids-study-words/internal/store"
 )
 
@@ -69,105 +70,26 @@ func loadMCPNotebook(ctx context.Context, cfg Config, userID, notebookID int64) 
 	return nb, nil
 }
 
-// filterByGroup keeps the words whose IDs are in ids, preserving input order.
-func filterByGroup(words []store.Word, ids []int64) []store.Word {
-	keep := make(map[int64]bool, len(ids))
-	for _, id := range ids {
-		keep[id] = true
-	}
-	filtered := make([]store.Word, 0, len(keep))
-	for _, w := range words {
-		if keep[w.ID] {
-			filtered = append(filtered, w)
-		}
-	}
-	return filtered
-}
-
-// paginate clamps a page request to the MCP contract (default 200, max 500,
-// negative offset treated as 0) and returns the half-open bounds of the page
-// within total.
-func paginate(total, limit, offset int) (start, end int) {
-	if limit <= 0 {
-		limit = 200
-	}
-	if limit > 500 {
-		limit = 500
-	}
-	if offset < 0 {
-		offset = 0
-	}
-	start = min(offset, total)
-	end = min(start+limit, total)
-	return start, end
-}
-
 // registerWordTools registers the word tools for one account.
 func registerWordTools(s *mcp.Server, cfg Config, userID int64) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "list_words",
 		Description: "列出某个生词本里的单词，可按分组过滤、选择排序并分页。",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ListWordsInput) (*mcp.CallToolResult, ListWordsOutput, error) {
-		nb, err := loadMCPNotebook(ctx, cfg, userID, in.NotebookID)
+		page, err := report.NewToolbox(cfg.Store, report.Scope{UserID: userID, Loc: cfg.Location}).
+			ListWords(ctx, in.NotebookID, in.GroupID, in.Sort, in.Limit, in.Offset)
 		if err != nil {
-			return nil, ListWordsOutput{}, err
-		}
-
-		sortKey := in.Sort
-		if sortKey == "" {
-			sortKey = "added"
-		}
-		switch sortKey {
-		case "added", "proficiency", "reviewed":
-		default:
-			return nil, ListWordsOutput{}, fmt.Errorf("排序方式只能是 added、proficiency 或 reviewed")
-		}
-
-		words, err := cfg.Store.ListWords(ctx, nb.ID, sortKey)
-		if err != nil {
-			return nil, ListWordsOutput{}, toolError("list_words: list words", err)
-		}
-
-		if in.GroupID != 0 {
-			g, err := cfg.Store.WordGroupByID(ctx, userID, in.GroupID)
-			if errors.Is(err, store.ErrNotFound) {
-				return nil, ListWordsOutput{}, fmt.Errorf("分组不存在")
+			if passthroughToolboxError(err) {
+				return nil, ListWordsOutput{}, err
 			}
-			if err != nil {
-				return nil, ListWordsOutput{}, toolError("list_words: load group", err)
-			}
-			if g.NotebookID != nb.ID {
-				return nil, ListWordsOutput{}, fmt.Errorf("分组不在这个生词本里")
-			}
-			ids, err := cfg.Store.GroupWordIDs(ctx, userID, g.ID)
-			if err != nil {
-				return nil, ListWordsOutput{}, toolError("list_words: group word ids", err)
-			}
-			words = filterByGroup(words, ids)
+			return nil, ListWordsOutput{}, toolError("list_words", err)
 		}
-
-		memberships, err := cfg.Store.GroupMemberships(ctx, nb.ID)
-		if err != nil {
-			slog.Warn("list_words: group memberships", "notebook_id", nb.ID, "err", err)
-			memberships = nil
-		}
-
-		total := len(words)
-		start, end := paginate(total, in.Limit, in.Offset)
-		page := words[start:end]
-
-		out := ListWordsOutput{
-			Words:   make([]WordInfo, 0, len(page)),
-			Total:   total,
-			HasMore: end < total,
-		}
-		if out.HasMore {
-			out.NextOffset = end
-		}
-		for _, w := range page {
-			out.Words = append(out.Words, wordInfo(w, memberships[w.ID]))
-		}
-		return nil, out, nil
+		return nil, ListWordsOutput{
+			Words:      page.Words,
+			Total:      page.Total,
+			HasMore:    page.HasMore,
+			NextOffset: page.NextOffset,
+		}, nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{

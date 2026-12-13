@@ -66,6 +66,77 @@ func TestMigrateAddsIsSystem(t *testing.T) {
 	}
 }
 
+func TestMigrateAddsReportAgentRuns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmts := []string{
+		`CREATE TABLE users (
+			id            INTEGER PRIMARY KEY,
+			username      TEXT NOT NULL UNIQUE,
+			password_hash TEXT NOT NULL,
+			created_at    TEXT NOT NULL
+		)`,
+		`CREATE TABLE reports (
+			id          INTEGER PRIMARY KEY,
+			user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			report_date TEXT NOT NULL,
+			status      TEXT NOT NULL,
+			revision    INTEGER NOT NULL DEFAULT 0,
+			updated_at  TEXT NOT NULL,
+			UNIQUE (user_id, report_date)
+		)`,
+		`INSERT INTO users (id, username, password_hash, created_at)
+		 VALUES (1, 'parent', 'hash', '2026-12-11T00:00:00.000000000Z')`,
+		`INSERT INTO reports (id, user_id, report_date, status, revision, updated_at)
+		 VALUES (7, 1, '2026-12-11', 'success', 2, '2026-12-11T00:00:00.000000000Z')`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			db.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := Open(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	var table string
+	if err := st.db.QueryRow(`SELECT name FROM sqlite_master
+		WHERE type = 'table' AND name = 'report_agent_runs'`).Scan(&table); err != nil {
+		t.Fatalf("report_agent_runs table missing after migration: %v", err)
+	}
+	for _, index := range []string{"report_agent_runs_active", "report_agent_runs_user_date"} {
+		var n int
+		if err := st.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master
+			WHERE type = 'index' AND name = ?`, index).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 1 {
+			t.Fatalf("index %s count = %d, want 1", index, n)
+		}
+	}
+	var (
+		status   string
+		revision int
+	)
+	if err := st.db.QueryRow(`SELECT status, revision FROM reports WHERE id = 7`).
+		Scan(&status, &revision); err != nil {
+		t.Fatalf("old report row missing after migration: %v", err)
+	}
+	if status != "success" || revision != 2 {
+		t.Fatalf("old report row changed: status=%q revision=%d", status, revision)
+	}
+}
+
 func newTestStore(t *testing.T) *Store {
 	t.Helper()
 	st, err := Open(context.Background(), filepath.Join(t.TempDir(), "test.db"))

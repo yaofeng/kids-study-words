@@ -9,14 +9,15 @@ import (
 
 // Report status values stored in reports.status.
 const (
-	ReportStatusRunning       = "running"
-	ReportStatusSuccess       = "success"
-	ReportStatusSkipped       = "skipped_insufficient_answers"
-	ReportStatusCanceled      = "canceled"
-	ReportStatusParseError    = "parse_error"
-	ReportStatusTimeout       = "timeout"
-	ReportStatusModelError    = "model_error"
-	ReportStatusInternalError = "internal_error"
+	ReportStatusRunning        = "running"
+	ReportStatusSuccess        = "success"
+	ReportStatusSkipped        = "skipped_insufficient_answers"
+	ReportStatusCanceled       = "canceled"
+	ReportStatusParseError     = "parse_error"
+	ReportStatusTimeout        = "timeout"
+	ReportStatusModelError     = "model_error"
+	ReportStatusInternalError  = "internal_error"
+	ReportStatusBudgetExceeded = "agent_budget_exceeded"
 )
 
 // Report trigger values stored in reports.trigger.
