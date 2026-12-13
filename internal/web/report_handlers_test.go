@@ -64,6 +64,94 @@ func TestReportDetailRendersScoreAndRecommendations(t *testing.T) {
 	}
 }
 
+// saveTestReportWithTips saves one successful report carrying memory tips.
+func saveTestReportWithTips(t *testing.T, tc *testClient, date string, tips []store.ReportTipWrite) {
+	t.Helper()
+	cutoff := time.Date(2026, 12, 11, 20, 0, 0, 0, time.UTC)
+	if err := tc.store.SaveReport(context.Background(), store.SaveReportParams{
+		UserID: tc.user.ID, ReportDate: date, Score: 88, NewlyLearnedCount: 3,
+		Comment: "今天你认识了几个新单词。", NextStep: "明天继续加油。",
+		Payload: []byte(`{}`), Model: "m", CutoffAt: cutoff,
+		Trigger: store.ReportTriggerManual, GeneratedAt: cutoff, Tips: tips,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReportPageRendersMemoryTips(t *testing.T) {
+	tc := newRunnerClient(t, &fakeReportRunner{})
+	apple, err := tc.store.AddWord(context.Background(), tc.notebook.ID, store.Word{
+		Word: "apple", Phonetic: "/ˈæpəl/", Translation: "苹果\n一种水果",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	banana, err := tc.store.AddWord(context.Background(), tc.notebook.ID, store.Word{
+		Word: "banana", Translation: "香蕉",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	saveTestReportWithTips(t, tc, "2026-12-11", []store.ReportTipWrite{
+		{NotebookID: tc.notebook.ID, WordID: apple.ID, Tip: "把 apple 和苹果联系在一起。", Position: 0},
+		{NotebookID: tc.notebook.ID, WordID: banana.ID, Tip: "banana 像「不拿了」。", Position: 1},
+	})
+
+	body := tc.get("/reports/2026-12-11").Body.String()
+	for _, want := range []string{
+		"记忆小妙招", "apple", "/ˈæpəl/", "苹果", "把 apple 和苹果联系在一起。",
+		"banana", "香蕉", "banana 像「不拿了」。",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %q in %s", want, body)
+		}
+	}
+	if strings.Contains(body, "一种水果") {
+		t.Fatalf("translation must render only its first line: %s", body)
+	}
+	next := strings.Index(body, `<h2 class="report-heading">需要继续练习</h2>`)
+	tips := strings.Index(body, `<h2 class="report-heading">记忆小妙招</h2>`)
+	recs := strings.Index(body, `<h2 class="report-heading">推荐单词</h2>`)
+	if next < 0 || tips < 0 || recs < 0 || !(next < tips && tips < recs) {
+		t.Fatalf("tips section must sit between 需要继续练习 and 推荐单词: next=%d tips=%d recs=%d", next, tips, recs)
+	}
+}
+
+func TestReportPageWithoutTipsHidesSection(t *testing.T) {
+	tc := newRunnerClient(t, &fakeReportRunner{})
+	saveTestReport(t, tc, "2020-01-02", 70, 1, 1, []byte(`{}`), nil)
+
+	body := tc.get("/reports/2020-01-02").Body.String()
+	if strings.Contains(body, "记忆小妙招") {
+		t.Fatalf("old report without tips must hide the section: %s", body)
+	}
+	for _, want := range []string{"今日回顾", "需要继续练习", "推荐单词"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing regular section %q: %s", want, body)
+		}
+	}
+}
+
+func TestReportPageShowsStoredTipsWithoutAI(t *testing.T) {
+	tc := newAuthedTestClient(t) // no report agent configured
+	apple, err := tc.store.AddWord(context.Background(), tc.notebook.ID, store.Word{
+		Word: "apple", Phonetic: "/ˈæpəl/", Translation: "苹果",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	saveTestReportWithTips(t, tc, "2020-01-02", []store.ReportTipWrite{
+		{NotebookID: tc.notebook.ID, WordID: apple.ID, Tip: "把 apple 和苹果联系在一起。", Position: 0},
+	})
+
+	body := tc.get("/reports/2020-01-02").Body.String()
+	for _, want := range []string{"记忆小妙招", "apple", "/ˈæpəl/", "苹果", "把 apple 和苹果联系在一起。"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("stored tips must render without AI (%q missing): %s", want, body)
+		}
+	}
+}
+
 func TestReportsListStatuses(t *testing.T) {
 	tc := newRunnerClient(t, &fakeReportRunner{})
 	saveTestReport(t, tc, "2026-12-10", 88, 3, 2, []byte(`{}`), nil)

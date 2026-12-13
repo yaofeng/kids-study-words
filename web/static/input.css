@@ -1322,6 +1322,38 @@
   color: #5b6b7f;
 }
 
+.report-tips {
+  display: flex;
+  flex-direction: column;
+  gap: .6rem;
+}
+
+.report-tip {
+  padding: .75rem 1rem;
+  border-radius: .9rem;
+  background: rgba(255, 255, 255, .6);
+}
+
+.report-tip-word {
+  font-weight: 800;
+}
+
+.report-tip-phonetic {
+  margin-left: .4rem;
+  font-size: .85rem;
+  color: #5b6b7f;
+}
+
+.report-tip-translation {
+  margin-left: .4rem;
+  color: #5b6b7f;
+}
+
+.report-tip-text {
+  margin-top: .35rem;
+  line-height: 1.7;
+}
+
 /* Manual report generation and the live streaming area. */
 .report-generate {
   margin-top: 1rem;

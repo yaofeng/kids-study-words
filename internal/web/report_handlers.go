@@ -119,6 +119,7 @@ type reportDetailData struct {
 	NotebookBars           []reportBar
 	TrendBars              []reportTrendBar
 	RecGroups              []reportRecGroup
+	Tips                   []store.ReportTip
 	Notice                 string
 	ShowGenerate           bool
 	GenerateLabel          string
@@ -309,6 +310,12 @@ func (s *Server) buildReportDetail(w http.ResponseWriter, r *http.Request, dateS
 				return reportDetailData{}, false
 			}
 			data.RecGroups = groupReportRecommendations(recs)
+			tips, err := s.store.ReportTips(r.Context(), rep.ID)
+			if err != nil {
+				s.fail(w, r, err)
+				return reportDetailData{}, false
+			}
+			data.Tips = tips
 			if isReportFailureStatus(rep.LastAttemptStatus) && rep.LastAttemptAt != nil &&
 				rep.GeneratedAt != nil && rep.LastAttemptAt.After(*rep.GeneratedAt) {
 				data.UpdateFailed = true

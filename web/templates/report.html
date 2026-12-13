@@ -122,6 +122,21 @@
   <h2 class="report-heading">需要继续练习</h2>
   <p class="report-next">{{.NextStep}}</p>
 </section>
+{{if .Tips}}
+<section class="report-section">
+  <h2 class="report-heading">记忆小妙招</h2>
+  <ul class="report-tips">
+    {{range .Tips}}
+    <li class="report-tip">
+      <span class="report-tip-word">{{.Word}}</span>
+      {{if .Phonetic}}<span class="report-tip-phonetic">{{.Phonetic}}</span>{{end}}
+      {{if .Translation}}<span class="report-tip-translation">{{FirstLine .Translation}}</span>{{end}}
+      <p class="report-tip-text">{{.Tip}}</p>
+    </li>
+    {{end}}
+  </ul>
+</section>
+{{end}}
 <section class="report-section">
   <h2 class="report-heading">推荐单词</h2>
   {{if .RecGroups}}
