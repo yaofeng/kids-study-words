@@ -50,15 +50,15 @@ type StartParams struct {
 // Insufficient is normally set; a fresh run sets none of them and carries its
 // RunID and StreamURL.
 type StartResult struct {
-	RunID         string
-	StreamURL     string
-	ReportDate    string
-	Reused        bool
-	Unchanged     bool
-	Insufficient  bool
-	DistinctWords int
-	RequiredWords int
-	ReportURL     string
+	RunID           string
+	StreamURL       string
+	ReportDate      string
+	Reused          bool
+	Unchanged       bool
+	Insufficient    bool
+	AnswerCount     int
+	RequiredAnswers int
+	ReportURL       string
 }
 
 // CoordinatorOptions configures a Coordinator. Hub nil gets a fresh hub;
@@ -183,9 +183,9 @@ func (c *Coordinator) Start(ctx context.Context, p StartParams) (StartResult, er
 	if err != nil {
 		return StartResult{}, err
 	}
-	distinct := data.Stats.DistinctWordCount
-	if distinct < MinDistinctWords {
-		return c.startInsufficient(workCtx, p, dateStr, cutoff, now, distinct)
+	answerCount := data.Stats.AnswerCount
+	if answerCount < MinRecallAnswers {
+		return c.startInsufficient(workCtx, p, dateStr, cutoff, now, answerCount)
 	}
 
 	rc, err := NewRunContext(p.UserID, dateStr, p.Trigger, cutoff, c.loc, c.model, now)
@@ -204,7 +204,7 @@ func (c *Coordinator) Start(ctx context.Context, p StartParams) (StartResult, er
 		StaleAfter:     c.staleAfter,
 	}); err != nil {
 		if errors.Is(err, store.ErrRunActive) {
-			return c.reuseActiveRun(workCtx, p, dateStr, distinct)
+			return c.reuseActiveRun(workCtx, p, dateStr, answerCount)
 		}
 		return StartResult{}, err
 	}
@@ -280,26 +280,26 @@ func (c *Coordinator) Start(ctx context.Context, p StartParams) (StartResult, er
 	go c.execute(runCtx, rc, tb, savedResult)
 
 	return StartResult{
-		RunID:         rc.RunID,
-		StreamURL:     streamURL(dateStr, rc.RunID),
-		ReportDate:    dateStr,
-		DistinctWords: distinct,
-		RequiredWords: MinDistinctWords,
+		RunID:           rc.RunID,
+		StreamURL:       streamURL(dateStr, rc.RunID),
+		ReportDate:      dateStr,
+		AnswerCount:     answerCount,
+		RequiredAnswers: MinRecallAnswers,
 	}, nil
 }
 
-// startInsufficient handles a day with fewer than MinDistinctWords distinct
+// startInsufficient handles a day with fewer than MinRecallAnswers recall
 // answers. A manual request writes nothing so the nightly run can still
 // produce the report later; a scheduled request records a skipped run and a
 // skipped report row. The scheduled result reports Insufficient=true together
 // with the skipped run's ID (there is no stream: the run has no events).
 func (c *Coordinator) startInsufficient(ctx context.Context, p StartParams, dateStr string,
-	cutoff, now time.Time, distinct int) (StartResult, error) {
+	cutoff, now time.Time, answerCount int) (StartResult, error) {
 	result := StartResult{
-		ReportDate:    dateStr,
-		Insufficient:  true,
-		DistinctWords: distinct,
-		RequiredWords: MinDistinctWords,
+		ReportDate:      dateStr,
+		Insufficient:    true,
+		AnswerCount:     answerCount,
+		RequiredAnswers: MinRecallAnswers,
 	}
 	if p.Trigger == TriggerManual {
 		return result, nil
@@ -321,7 +321,7 @@ func (c *Coordinator) startInsufficient(ctx context.Context, p StartParams, date
 		StaleAfter:     c.staleAfter,
 	}); err != nil {
 		if errors.Is(err, store.ErrRunActive) {
-			reused, reuseErr := c.reuseActiveRun(ctx, p, dateStr, distinct)
+			reused, reuseErr := c.reuseActiveRun(ctx, p, dateStr, answerCount)
 			if reuseErr != nil {
 				return StartResult{}, reuseErr
 			}
@@ -346,7 +346,7 @@ func (c *Coordinator) startInsufficient(ctx context.Context, p StartParams, date
 		UserID:     p.UserID,
 		ReportDate: dateStr,
 		Status:     store.ReportStatusSkipped,
-		LastError:  "distinct words < 10",
+		LastError:  "recall answers < 20",
 		CutoffAt:   cutoff,
 		Trigger:    string(p.Trigger),
 		Now:        finishedAt,
@@ -362,7 +362,7 @@ func (c *Coordinator) startInsufficient(ctx context.Context, p StartParams, date
 // most recent run is returned instead so the caller can still attach to its
 // trace.
 func (c *Coordinator) reuseActiveRun(ctx context.Context, p StartParams, dateStr string,
-	distinct int) (StartResult, error) {
+	answerCount int) (StartResult, error) {
 	active, err := c.store.ActiveReportRun(ctx, p.UserID, dateStr)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
@@ -375,12 +375,12 @@ func (c *Coordinator) reuseActiveRun(ctx context.Context, p StartParams, dateStr
 		active = latest
 	}
 	return StartResult{
-		RunID:         active.RunID,
-		StreamURL:     streamURL(dateStr, active.RunID),
-		ReportDate:    dateStr,
-		Reused:        true,
-		DistinctWords: distinct,
-		RequiredWords: MinDistinctWords,
+		RunID:           active.RunID,
+		StreamURL:       streamURL(dateStr, active.RunID),
+		ReportDate:      dateStr,
+		Reused:          true,
+		AnswerCount:     answerCount,
+		RequiredAnswers: MinRecallAnswers,
 	}, nil
 }
 

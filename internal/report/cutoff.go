@@ -14,9 +14,10 @@ const (
 	TriggerManual    Trigger = "manual"
 )
 
-// MinDistinctWords is the smallest number of distinct answered words that can
-// produce a report.
-const MinDistinctWords = 10
+// MinRecallAnswers is the smallest number of recall answers in one report day
+// that can produce a report. Every answer counts, including repeated answers
+// of the same word.
+const MinRecallAnswers = 20
 
 // ClaimLease is how long a running report row claim stays fresh before the UI
 // treats it as an interrupted generation.

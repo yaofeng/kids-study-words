@@ -363,6 +363,30 @@ func TestRecallMode2RevealShowsMeaningWithoutCounting(t *testing.T) {
 	}
 }
 
+// TestRevealModeRevealDoesNotCreateAnswer pins that "先看释义" writes no recall
+// log, so a reveal can never count toward the daily report threshold.
+func TestRevealModeRevealDoesNotCreateAnswer(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	a := tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
+	startMode2(t, tc, "40")
+	before, err := tc.store.ListRecallLogs(context.Background(), tc.user.ID, nil, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := tc.postForm(fmt.Sprintf("/recall/%d/reveal", tc.notebook.ID),
+		url.Values{"word_id": {fmt.Sprint(a.ID)}})
+	if resp.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", resp.Code, resp.Body.String())
+	}
+	after, err := tc.store.ListRecallLogs(context.Background(), tc.user.ID, nil, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != len(before) {
+		t.Fatalf("reveal created %d recall logs, want %d", len(after)-len(before), len(before))
+	}
+}
+
 func TestRecallMode2AnswerAdvancesCard(t *testing.T) {
 	tc := newAuthedTestClient(t)
 	a := tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")

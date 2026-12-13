@@ -147,7 +147,7 @@ func TestLoadReportDataManualCutoff(t *testing.T) {
 	}
 }
 
-func TestLoadReportDataDistinctWords(t *testing.T) {
+func TestLoadReportDataDistinctWordCount(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()
 	loc := time.FixedZone("CST", 8*3600)
