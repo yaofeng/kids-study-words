@@ -366,6 +366,48 @@
     @apply flex flex-wrap items-center gap-2;
   }
 
+  /* Header 更多 disclosure: an icon-sized summary with a card-like panel. */
+  .detail-menu {
+    @apply relative inline-flex;
+  }
+
+  .detail-menu > summary {
+    @apply list-none;
+    cursor: pointer;
+  }
+
+  .detail-menu > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .detail-menu-trigger {
+    @apply min-w-[44px] px-3 text-xl leading-none;
+  }
+
+  .detail-menu-panel {
+    @apply absolute left-0 top-full z-30 mt-2 flex min-w-[13rem] flex-col gap-1 p-2;
+    background: rgba(255, 255, 255, .97);
+  }
+
+  @media (min-width: 640px) {
+    .detail-menu-panel {
+      left: auto;
+      right: 0;
+    }
+  }
+
+  .detail-menu-form {
+    @apply m-0;
+  }
+
+  .detail-menu-item {
+    @apply flex w-full items-center rounded-xl px-3 py-2 text-left text-sm font-bold text-ink;
+  }
+
+  .detail-menu-item:hover {
+    background: rgba(31, 115, 214, .10);
+  }
+
   .btn-small {
     @apply min-h-[38px] px-3 py-1 text-sm;
   }

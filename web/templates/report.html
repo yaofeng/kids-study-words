@@ -7,7 +7,19 @@
       {{if .Updated}}<p class="page-subtitle"><span class="badge badge-default">报告已更新</span></p>{{end}}
     </div>
     <div class="detail-actions">
-      <a class="btn" href="/records?date={{.Date}}">查看当天的回忆记录</a>
+      <details class="detail-menu" data-detail-menu>
+        <summary class="btn detail-menu-trigger" aria-label="更多操作" aria-expanded="false">⋯</summary>
+        <div class="card detail-menu-panel">
+          <a class="detail-menu-item" href="/records?date={{.Date}}">查看当天的回忆记录</a>
+          {{if and .AgentEnabled (not .Live) (not .GoRecall)}}
+          <form method="post" action="/reports/{{.Date}}/runs" class="detail-menu-form">
+            {{template "csrf" .}}
+            <input type="hidden" name="force" value="1">
+            <button class="detail-menu-item" type="submit">重新生成报告</button>
+          </form>
+          {{end}}
+        </div>
+      </details>
     </div>
   </div>
 </header>

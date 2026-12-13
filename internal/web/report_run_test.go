@@ -487,19 +487,43 @@ func TestReportPageBudgetExceededMessage(t *testing.T) {
 		}, at.Add(time.Minute))
 
 	body := tc.get("/reports/2020-01-02").Body.String()
+	if !strings.Contains(body, "分析步骤超出上限，本次报告未完成，可重新生成。") {
+		t.Fatalf("missing budget message: %s", body)
+	}
+	// Requirement 6 keeps the bottom failure-state primary button; assert
+	// inside that form so the header 更多 menu cannot satisfy this test.
+	form := bottomGenerateForm(t, body)
 	for _, want := range []string{
-		"分析步骤超出上限，本次报告未完成，可重新生成。",
 		"重新生成报告",
 		`action="/reports/2020-01-02/runs"`,
 		`name="force"`,
 	} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("missing %q: %s", want, body)
+		if !strings.Contains(form, want) {
+			t.Fatalf("bottom form missing %q: %s", want, form)
 		}
 	}
 	if strings.Contains(body, "agent: llm call budget exceeded") {
 		t.Fatalf("raw error leaked: %s", body)
 	}
+}
+
+// bottomGenerateForm returns the bottom form app.js starts runs from, starting
+// at its <form> tag, so assertions cannot be satisfied by the header 更多 menu.
+func bottomGenerateForm(t *testing.T, body string) string {
+	t.Helper()
+	marker := strings.Index(body, "data-report-start")
+	if marker < 0 {
+		t.Fatalf("missing bottom generate form: %s", body)
+	}
+	start := strings.LastIndex(body[:marker], "<form")
+	if start < 0 {
+		t.Fatalf("bottom form marker has no <form> tag: %s", body)
+	}
+	end := strings.Index(body[start:], "</form>")
+	if end < 0 {
+		t.Fatalf("unterminated bottom form: %s", body)
+	}
+	return body[start : start+end]
 }
 
 func TestReportPageStaleCutoffKeepsSuccessReport(t *testing.T) {
@@ -516,10 +540,18 @@ func TestReportPageStaleCutoffKeepsSuccessReport(t *testing.T) {
 	if !strings.Contains(body, "今日回顾") || !strings.Contains(body, "88") {
 		t.Fatalf("existing success report must stay visible: %s", body)
 	}
-	for _, forbidden := range []string{"已有更新的报告", "分析失败了", "重新生成报告", "本次更新失败"} {
+	for _, forbidden := range []string{"已有更新的报告", "分析失败了", "本次更新失败"} {
 		if strings.Contains(body, forbidden) {
 			t.Fatalf("stale_cutoff must not look like a failure (%q): %s", forbidden, body)
 		}
+	}
+	// The 更多 menu still offers an explicit regeneration on a success report,
+	// while the success page keeps the bottom generate form out of the DOM.
+	if strings.Contains(body, "data-report-start") {
+		t.Fatalf("success report must not render the bottom generate form: %s", body)
+	}
+	if menu := detailMenuBlock(t, body); !strings.Contains(menu, "重新生成报告") {
+		t.Fatalf("success report must keep the menu regenerate action: %s", body)
 	}
 }
 
@@ -678,6 +710,49 @@ func TestAppJSCancelURLTracksFollowedRun(t *testing.T) {
 	}
 	if !strings.Contains(src[stopAt:], "clearReportCancelURL(ui)") {
 		t.Fatal("the stop handler must clear the cancel URL after a successful cancel")
+	}
+}
+
+// TestAppJSClosesDetailMenu pins the 更多 disclosure's dismissal behaviour:
+// outside click and Esc close it, Esc returns focus to the trigger, and the
+// summary's aria-expanded follows the open state.
+func TestAppJSClosesDetailMenu(t *testing.T) {
+	js, err := os.ReadFile("../../web/static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(js)
+	for _, want := range []string{"data-detail-menu", "'Escape'", "aria-expanded", "closeDetailMenu"} {
+		if !strings.Contains(src, want) {
+			t.Fatalf("app.js is missing %q", want)
+		}
+	}
+	close := appJSFunctionBody(t, src, "function closeDetailMenu(")
+	if !strings.Contains(close, "summary.focus()") {
+		t.Fatal("closeDetailMenu must return focus to the trigger")
+	}
+	esc := appJSFunctionBody(t, src, "function handleDetailMenuKeydown(")
+	if !strings.Contains(esc, "'Escape'") || !strings.Contains(esc, "closeDetailMenu(") {
+		t.Fatal("the keydown handler must close the menu on Escape")
+	}
+	if !strings.Contains(esc, "closeDetailMenu(menu, true)") {
+		t.Fatal("Escape must return focus to the trigger even when focus left the menu")
+	}
+	if !strings.Contains(src, "document.addEventListener('keydown', handleDetailMenuKeydown)") {
+		t.Fatal("the Escape handler must be document-level so a blurred menu still closes")
+	}
+	outside := appJSFunctionBody(t, src, "function closeOpenDetailMenus(")
+	if !strings.Contains(outside, "menu.contains(event.target)") {
+		t.Fatal("outside clicks must leave clicks inside the menu alone")
+	}
+	if !strings.Contains(outside, "'.detail-menu-item'") {
+		t.Fatal("clicking a menu item must close the menu")
+	}
+	if !strings.Contains(src, "document.addEventListener('click', closeOpenDetailMenus)") {
+		t.Fatal("the outside-click handler must be registered")
+	}
+	if !strings.Contains(src, "menu.addEventListener('toggle'") {
+		t.Fatal("aria-expanded must follow the details toggle event")
 	}
 }
 
