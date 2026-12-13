@@ -28,12 +28,19 @@ type ExampleAI interface {
 	Examples(ctx context.Context, word, translation string, forms []string) ([]ai.Example, error)
 }
 
+// RoundSummaryRunner generates and caches the AI summary of one recall round.
+type RoundSummaryRunner interface {
+	Enabled() bool
+	Generate(ctx context.Context, userID, notebookID int64, roundID string) (store.RecallSummary, error)
+}
+
 // Options configures a Server.
 type Options struct {
 	Store        *store.Store
 	Dict         Dictionary
 	AI           ExampleAI
 	ReportAgent  ReportRunner
+	RoundSummary RoundSummaryRunner
 	Location     *time.Location
 	Version      string
 	CookieSecure bool
@@ -46,6 +53,7 @@ type Server struct {
 	dict         Dictionary
 	ai           ExampleAI
 	reportAgent  ReportRunner
+	roundSummary RoundSummaryRunner
 	loc          *time.Location
 	version      string
 	cookieSecure bool
@@ -90,6 +98,7 @@ func New(opts Options) (*Server, error) {
 		dict:              opts.Dict,
 		ai:                opts.AI,
 		reportAgent:       opts.ReportAgent,
+		roundSummary:      opts.RoundSummary,
 		loc:               opts.Location,
 		version:           opts.Version,
 		cookieSecure:      opts.CookieSecure,
@@ -194,6 +203,8 @@ func (s *Server) routes(staticFS fs.FS) http.Handler {
 	mux.HandleFunc("POST /recall/{id}/next", s.handleRecallNext)
 	mux.HandleFunc("POST /recall/{id}/end", s.handleRecallEnd)
 	mux.HandleFunc("GET /recall/{id}/summary", s.handleRecallSummary)
+	mux.HandleFunc("GET /recall/{id}/summary/ai", s.handleRecallSummaryAI)
+	mux.HandleFunc("POST /recall/{id}/summary/ai", s.handleRecallSummaryAI)
 	mux.HandleFunc("GET /recall/{id}/restart", s.handleRecallRestart)
 
 	mux.HandleFunc("GET /records", s.handleRecords)

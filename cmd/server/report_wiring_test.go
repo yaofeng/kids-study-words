@@ -27,6 +27,15 @@ func (noopReportAgent) Cancel(context.Context, int64, string) error { return nil
 
 func (noopReportAgent) RunStaleAfter() time.Duration { return 15 * time.Minute }
 
+// noopRoundSummary proves the AI summary runner reaches web.Options.
+type noopRoundSummary struct{}
+
+func (noopRoundSummary) Enabled() bool { return true }
+
+func (noopRoundSummary) Generate(context.Context, int64, int64, string) (store.RecallSummary, error) {
+	return store.RecallSummary{}, nil
+}
+
 func testStore(t *testing.T) *store.Store {
 	t.Helper()
 	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "test.db"))
@@ -39,12 +48,20 @@ func testStore(t *testing.T) *store.Store {
 
 func TestBuildWebOptionsCarriesReportAgent(t *testing.T) {
 	agent := noopReportAgent{}
-	opts := buildWebOptions(config.Config{Location: time.UTC}, nil, nil, "test", nil, agent)
+	opts := buildWebOptions(config.Config{Location: time.UTC}, nil, nil, "test", nil, agent, nil)
 	if opts.ReportAgent == nil {
 		t.Fatal("web.Options must receive the report agent so the run API works")
 	}
 	if opts.Location != time.UTC || opts.Version != "test" {
 		t.Fatalf("options=%+v", opts)
+	}
+}
+
+func TestBuildWebOptionsCarriesRoundSummary(t *testing.T) {
+	runner := noopRoundSummary{}
+	opts := buildWebOptions(config.Config{Location: time.UTC}, nil, nil, "test", nil, nil, runner)
+	if opts.RoundSummary == nil {
+		t.Fatal("web.Options must receive the round summary runner so the summary page can use AI")
 	}
 }
 

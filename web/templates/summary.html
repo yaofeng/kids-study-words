@@ -8,6 +8,13 @@
     <li><span class="stat-number is-unknown">{{.Unknown}}</span><span class="stat-label">不认识 {{.Unknown}}</span></li>
     <li><span class="stat-number">{{.Total}}</span><span class="stat-label">共 {{.Total}} 次</span></li>
   </ul>
+  {{if .SummaryPollURL}}
+  <div id="round-ai" class="round-ai" hx-get="{{.SummaryPollURL}}" hx-trigger="load" hx-swap="outerHTML">
+    <p class="muted-text">正在总结这一轮…</p>
+  </div>
+  {{else if or .Summary .SummaryError}}
+  {{template "round_summary_ai" .}}
+  {{end}}
   <div class="detail-actions center-actions">
     <a class="btn btn-primary" href="/reports/today?generate=1">结束今天的复习</a>
     <a class="btn btn-primary" href="{{.RestartURL}}">再来一轮</a>

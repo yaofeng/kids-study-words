@@ -26,16 +26,21 @@ type recallView struct {
 	NotebookEmpty bool
 }
 
-// summaryData feeds the end-of-round summary.
+// summaryData feeds the end-of-round summary. The four AI fields are shared
+// with the round_summary_ai partial.
 type summaryData struct {
 	Base
-	Notebook       store.Notebook
-	Known          int
-	Unknown        int
-	Total          int
-	ScopeLabel     string
-	RestartURL     string
-	ChangeScopeURL string
+	Notebook        store.Notebook
+	Known           int
+	Unknown         int
+	Total           int
+	ScopeLabel      string
+	RestartURL      string
+	ChangeScopeURL  string
+	Summary         *roundSummaryView
+	SummaryError    string
+	SummaryPollURL  string
+	SummaryRetryURL string
 }
 
 func (s *Server) handleRecallSelect(w http.ResponseWriter, r *http.Request) {
@@ -371,7 +376,7 @@ func (s *Server) handleRecallSummary(w http.ResponseWriter, r *http.Request) {
 	// Carry goal/mode through so「再来一轮」restarts with the same setup.
 	goal := parseGoal(r.URL.Query().Get("goal"))
 	mode := parseMode(r.URL.Query().Get("mode"))
-	_ = s.renderer.page(w, http.StatusOK, "summary", summaryData{
+	data := summaryData{
 		Base:           base,
 		Notebook:       nb,
 		Known:          known,
@@ -380,7 +385,45 @@ func (s *Server) handleRecallSummary(w http.ResponseWriter, r *http.Request) {
 		ScopeLabel:     scopeLabel(scope, groups),
 		RestartURL:     "/recall/" + strconv.FormatInt(nb.ID, 10) + "/restart?" + scopeQuery(scope).Encode() + "&goal=" + strconv.Itoa(goal) + "&mode=" + strconv.Itoa(mode),
 		ChangeScopeURL: changeScopeURL(nb.ID, scope),
-	})
+	}
+
+	// The AI block appears only for a round that actually stored answers and
+	// only when a summary runner is configured. A success row renders inline
+	// with no poll URL, so refreshing the page never calls the model again.
+	userID := currentUser(r).ID
+	roundID := strings.TrimSpace(r.URL.Query().Get("round"))
+	if s.roundSummary != nil && s.roundSummary.Enabled() && roundID != "" {
+		hasLogs, err := s.store.RoundHasLogs(r.Context(), userID, nb.ID, roundID)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if hasLogs {
+			aiURL := summaryAIURL(nb.ID, roundID)
+			cached, err := s.store.RecallSummaryByRound(r.Context(), userID, roundID)
+			switch {
+			case err == nil:
+				switch cached.Status {
+				case store.RecallSummarySuccess:
+					data.Summary = &roundSummaryView{Comment: cached.Comment, Tips: cached.Tips}
+				case store.RecallSummaryRunning:
+					data.SummaryPollURL = aiURL
+				case store.RecallSummaryError:
+					data.SummaryError = summaryErrorText
+					data.SummaryRetryURL = aiURL
+				default:
+					data.SummaryPollURL = aiURL
+				}
+			case errors.Is(err, store.ErrNotFound):
+				// No cached row yet: the placeholder generates it on load.
+				data.SummaryPollURL = aiURL
+			default:
+				s.fail(w, r, err)
+				return
+			}
+		}
+	}
+	_ = s.renderer.page(w, http.StatusOK, "summary", data)
 }
 
 func (s *Server) handleRecallRestart(w http.ResponseWriter, r *http.Request) {

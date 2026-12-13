@@ -786,6 +786,51 @@
     @apply text-xs font-bold text-muted;
   }
 
+  /* AI round summary: shared by the summary page and its htmx fragment. */
+  .round-ai {
+    @apply flex w-full flex-col gap-2 rounded-blob p-4 text-left;
+    background: var(--glass-fill);
+    border: 1px solid var(--glass-border);
+    box-shadow: var(--glass-shadow);
+  }
+
+  .round-ai-comment {
+    @apply text-base font-bold;
+  }
+
+  .round-ai-heading {
+    @apply text-lg font-extrabold text-blue-text;
+  }
+
+  .round-ai-tips {
+    @apply flex flex-col gap-3;
+  }
+
+  .round-ai-tip {
+    @apply flex flex-col gap-1 rounded-2xl px-3 py-2;
+    background: rgba(255, 255, 255, .35);
+  }
+
+  .round-ai-word {
+    @apply text-base font-extrabold;
+  }
+
+  .round-ai-phonetic {
+    @apply text-sm text-muted;
+  }
+
+  .round-ai-translation {
+    @apply text-sm text-muted;
+  }
+
+  .round-ai-text {
+    @apply text-sm text-ink;
+  }
+
+  .round-ai-error {
+    @apply font-bold text-coral-dark;
+  }
+
   .center-actions {
     @apply justify-center;
   }

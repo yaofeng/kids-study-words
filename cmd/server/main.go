@@ -23,6 +23,7 @@ import (
 	"github.com/yaofeng/kids-study-words/internal/report"
 	"github.com/yaofeng/kids-study-words/internal/report/adkloop"
 	"github.com/yaofeng/kids-study-words/internal/store"
+	"github.com/yaofeng/kids-study-words/internal/summary"
 	"github.com/yaofeng/kids-study-words/internal/web"
 	"golang.org/x/term"
 )
@@ -175,14 +176,15 @@ func newReportAgent(cfg config.Config, st *store.Store, now func() time.Time) (w
 }
 
 // buildWebOptions keeps the serve-time options in one testable place so the
-// report agent cannot be dropped from the web wiring.
+// report agent and round summary service cannot be dropped from the web wiring.
 func buildWebOptions(cfg config.Config, st *store.Store, d web.Dictionary, version string,
-	exampleAI web.ExampleAI, reportAgent web.ReportRunner) web.Options {
+	exampleAI web.ExampleAI, reportAgent web.ReportRunner, roundSummary web.RoundSummaryRunner) web.Options {
 	return web.Options{
 		Store:        st,
 		Dict:         d,
 		AI:           exampleAI,
 		ReportAgent:  reportAgent,
+		RoundSummary: roundSummary,
 		Location:     cfg.Location,
 		Version:      version,
 		CookieSecure: cfg.CookieSecure,
@@ -220,9 +222,18 @@ func serve() error {
 	}
 	defer d.Close()
 
+	var aiClient *ai.Client
 	var exampleAI web.ExampleAI
 	if client := ai.New(cfg.AIBaseURL, cfg.AIAPIKey, cfg.AIModel, 15*time.Second); client.Enabled() {
+		aiClient = client
 		exampleAI = client
+	}
+
+	// Round summaries reuse the same AI client and stay entirely hidden when
+	// no provider is configured.
+	var roundSummary web.RoundSummaryRunner
+	if aiClient != nil {
+		roundSummary = summary.NewService(st, aiClient, summary.Options{Now: time.Now})
 	}
 
 	// The nightly scheduler and the page's run API share one Coordinator, so
@@ -235,7 +246,7 @@ func serve() error {
 		go report.NewScheduler(st, reportAgent, cfg.Location, true, time.Now).Run(ctx)
 	}
 
-	app, err := web.New(buildWebOptions(cfg, st, d, version, exampleAI, reportAgent))
+	app, err := web.New(buildWebOptions(cfg, st, d, version, exampleAI, reportAgent, roundSummary))
 	if err != nil {
 		return err
 	}

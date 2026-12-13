@@ -293,6 +293,35 @@
 </article>
 {{end}}
 
+{{define "round_summary_ai"}}
+<div id="round-ai" class="round-ai"{{if .SummaryPollURL}} hx-get="{{.SummaryPollURL}}" hx-trigger="load delay:2s" hx-swap="outerHTML"{{end}}>
+  {{if .Summary}}
+    <p class="round-ai-comment">{{.Summary.Comment}}</p>
+    {{if .Summary.Tips}}
+    <h2 class="round-ai-heading">记忆小妙招</h2>
+    <ul class="round-ai-tips">
+      {{range .Summary.Tips}}
+      <li class="round-ai-tip">
+        <span class="round-ai-word">{{.Word}}</span>
+        {{if .Phonetic}}<span class="round-ai-phonetic">{{.Phonetic}}</span>{{end}}
+        <span class="round-ai-translation">{{FirstLine .Translation}}</span>
+        <p class="round-ai-text">{{.Tip}}</p>
+      </li>
+      {{end}}
+    </ul>
+    {{end}}
+  {{else if .SummaryError}}
+    <p class="round-ai-error">{{.SummaryError}}</p>
+    <form method="post" action="{{.SummaryRetryURL}}" hx-post="{{.SummaryRetryURL}}" hx-target="#round-ai" hx-swap="outerHTML">
+      {{template "csrf" .}}
+      <button class="btn btn-small" type="submit">重新生成</button>
+    </form>
+  {{else}}
+    <p class="muted-text">正在总结这一轮…</p>
+  {{end}}
+</div>
+{{end}}
+
 {{define "records_days"}}
 {{if .Groups}}
 {{range .Groups}}
