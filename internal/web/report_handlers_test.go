@@ -215,6 +215,82 @@ func TestReportDetailUpdateFailedNotice(t *testing.T) {
 	}
 }
 
+// detailMenuBlock returns the markup of the header's 更多 disclosure so menu
+// assertions cannot be satisfied by unrelated page content.
+func detailMenuBlock(t *testing.T, body string) string {
+	t.Helper()
+	start := strings.Index(body, `data-detail-menu`)
+	if start < 0 {
+		t.Fatalf("missing 更多 menu: %s", body)
+	}
+	end := strings.Index(body[start:], "</details>")
+	if end < 0 {
+		t.Fatalf("unterminated 更多 menu: %s", body)
+	}
+	return body[start : start+end]
+}
+
+func TestReportDetailMoreMenuOnSuccessReport(t *testing.T) {
+	tc := newRunnerClient(t, &fakeReportRunner{})
+	saveTestReport(t, tc, "2020-01-02", 92, 3, 1, []byte(`{}`), nil)
+
+	menu := detailMenuBlock(t, tc.get("/reports/2020-01-02").Body.String())
+	for _, want := range []string{
+		`aria-label="更多操作"`,
+		`aria-expanded="false"`,
+		`href="/records?date=2020-01-02"`,
+		"查看当天的回忆记录",
+		"重新生成报告",
+	} {
+		if !strings.Contains(menu, want) {
+			t.Fatalf("menu missing %q: %s", want, menu)
+		}
+	}
+	formAt := strings.Index(menu, `action="/reports/2020-01-02/runs"`)
+	if formAt < 0 {
+		t.Fatalf("menu missing regenerate form: %s", menu)
+	}
+	formEnd := strings.Index(menu[formAt:], "</form>")
+	if formEnd < 0 {
+		t.Fatalf("unterminated regenerate form: %s", menu)
+	}
+	form := menu[formAt : formAt+formEnd]
+	for _, want := range []string{`name="csrf_token"`, `name="force" value="1"`} {
+		if !strings.Contains(form, want) {
+			t.Fatalf("regenerate form missing %q: %s", want, form)
+		}
+	}
+}
+
+func TestReportDetailMoreMenuWithoutAgent(t *testing.T) {
+	tc := newAuthedTestClient(t) // report agent disabled
+	menu := detailMenuBlock(t, tc.get("/reports/today").Body.String())
+	if !strings.Contains(menu, `href="/records?date=`) || !strings.Contains(menu, "查看当天的回忆记录") {
+		t.Fatalf("menu must keep the records link: %s", menu)
+	}
+	for _, forbidden := range []string{"重新生成报告", `action="/reports/`, `name="force"`} {
+		if strings.Contains(menu, forbidden) {
+			t.Fatalf("AI disabled menu must not offer regeneration (%q): %s", forbidden, menu)
+		}
+	}
+}
+
+func TestReportDetailMoreMenuHidesRegenerateWhileLive(t *testing.T) {
+	tc := newRunnerClient(t, &fakeReportRunner{})
+	today := time.Now().In(time.UTC).Format("2006-01-02")
+	createTestRun(t, tc.store, tc.user.ID, "run-live-menu", today, time.Now().UTC())
+
+	menu := detailMenuBlock(t, tc.get("/reports/today?run=run-live-menu").Body.String())
+	if !strings.Contains(menu, `href="/records?date=`+today) {
+		t.Fatalf("menu must keep the records link: %s", menu)
+	}
+	for _, forbidden := range []string{"重新生成报告", `action="/reports/`, `name="force"`} {
+		if strings.Contains(menu, forbidden) {
+			t.Fatalf("live page menu must not start another run (%q): %s", forbidden, menu)
+		}
+	}
+}
+
 func TestNavHasReportTab(t *testing.T) {
 	tc := newAuthedTestClient(t)
 	body := tc.get("/lookup").Body.String()

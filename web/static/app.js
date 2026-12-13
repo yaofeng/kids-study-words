@@ -584,3 +584,45 @@ document.addEventListener('click', async (event) => {
     stop.disabled = false;
   }
 });
+
+// The report header's 更多 disclosure closes on an outside click or Esc, keeps
+// aria-expanded in sync with the open state, and returns focus to the trigger
+// when Esc dismisses it. Summary clicks are left to the native toggle.
+function closeDetailMenu(menu, returnFocus) {
+  if (!menu || !menu.open) return;
+  const summary = menu.querySelector('summary');
+  menu.open = false;
+  if (!summary) return;
+  summary.setAttribute('aria-expanded', 'false');
+  if (returnFocus) summary.focus();
+}
+
+function handleDetailMenuKeydown(event) {
+  if (event.key !== 'Escape') return;
+  const menus = document.querySelectorAll('[data-detail-menu][open]');
+  if (!menus.length) return;
+  event.preventDefault();
+  menus.forEach((menu) => closeDetailMenu(menu, true));
+}
+
+function closeOpenDetailMenus(event) {
+  document.querySelectorAll('[data-detail-menu][open]').forEach((menu) => {
+    // Clicks inside the panel other than a menu item keep it open; a summary
+    // click must fall through to the native details toggle.
+    if (menu.contains(event.target) && !event.target.closest('.detail-menu-item')) return;
+    // An outside click that takes focus away from the menu sends it back to
+    // the trigger, matching Esc.
+    closeDetailMenu(menu, !menu.contains(event.target) && menu.contains(document.activeElement));
+  });
+}
+
+document.querySelectorAll('[data-detail-menu]').forEach((menu) => {
+  const summary = menu.querySelector('summary');
+  if (!summary) return;
+  summary.setAttribute('aria-expanded', menu.open ? 'true' : 'false');
+  menu.addEventListener('toggle', () => {
+    summary.setAttribute('aria-expanded', menu.open ? 'true' : 'false');
+  });
+});
+document.addEventListener('click', closeOpenDetailMenus);
+document.addEventListener('keydown', handleDetailMenuKeydown);
