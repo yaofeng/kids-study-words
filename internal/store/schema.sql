@@ -148,6 +148,20 @@ CREATE TABLE IF NOT EXISTS report_recommendations (
   UNIQUE (report_id, notebook_id, word_id)
 );
 
+CREATE TABLE IF NOT EXISTS report_tips (
+  id            INTEGER PRIMARY KEY,
+  report_id     INTEGER NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+  notebook_id   INTEGER REFERENCES notebooks(id) ON DELETE SET NULL,
+  notebook_name TEXT NOT NULL,
+  word_id       INTEGER REFERENCES words(id) ON DELETE SET NULL,
+  word          TEXT NOT NULL,
+  phonetic      TEXT NOT NULL DEFAULT '',
+  translation   TEXT NOT NULL DEFAULT '',
+  tip           TEXT NOT NULL,
+  position      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS report_tips_report ON report_tips(report_id);
+
 CREATE INDEX IF NOT EXISTS reports_user_date ON reports(user_id, report_date DESC);
 CREATE INDEX IF NOT EXISTS report_recommendations_report ON report_recommendations(report_id);
 CREATE INDEX IF NOT EXISTS recall_logs_word_time ON recall_logs(word_id, reviewed_at);

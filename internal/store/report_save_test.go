@@ -332,6 +332,195 @@ func TestReleaseReportClaim(t *testing.T) {
 	}
 }
 
+func TestSaveReportReplacesTipsAndSurvivesWordDeletion(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	u, nb, err := st.CreateFirstUser(ctx, "parent", "hash", "默认生词本")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w1, err := st.AddWord(ctx, nb.ID, Word{Word: "apple", Phonetic: "ˈæpəl", Translation: "苹果"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w2, err := st.AddWord(ctx, nb.ID, Word{Word: "pear", Phonetic: "peə", Translation: "梨"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := SaveReportParams{UserID: u.ID, ReportDate: "2026-12-11", Score: 86, NewlyLearnedCount: 2,
+		Comment: "评语", NextStep: "建议", Payload: []byte(`{}`), Model: "m",
+		Trigger: ReportTriggerManual}
+
+	first := base
+	first.CutoffAt = time.Date(2026, 12, 11, 20, 0, 0, 0, time.UTC)
+	first.GeneratedAt = first.CutoffAt
+	first.Tips = []ReportTipWrite{
+		{NotebookID: nb.ID, WordID: w1.ID, Tip: "谐音阿婆，阿婆爱吃苹果。", Position: 0},
+		{NotebookID: nb.ID, WordID: w2.ID, Tip: "拆成 pe-ar，像切开一个梨。", Position: 1},
+	}
+	if err := st.SaveReport(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	r, err := st.ReportByUserDate(ctx, u.ID, "2026-12-11")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tips, err := st.ReportTips(ctx, r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tips) != 2 {
+		t.Fatalf("tips=%+v", tips)
+	}
+	if tips[0].NotebookID == nil || *tips[0].NotebookID != nb.ID ||
+		tips[0].NotebookName != "默认生词本" || tips[0].WordID == nil || *tips[0].WordID != w1.ID ||
+		tips[0].Word != "apple" || tips[0].Phonetic != "ˈæpəl" || tips[0].Translation != "苹果" ||
+		tips[0].Tip != "谐音阿婆，阿婆爱吃苹果。" || tips[0].Position != 0 {
+		t.Fatalf("first tip=%+v", tips[0])
+	}
+	if tips[1].Word != "pear" || tips[1].Position != 1 {
+		t.Fatalf("second tip=%+v", tips[1])
+	}
+
+	// 重新生成只带 1 条技巧时，旧的 2 条必须被替换掉。
+	second := base
+	second.CutoffAt = first.CutoffAt.Add(time.Hour)
+	second.GeneratedAt = second.CutoffAt
+	second.Tips = []ReportTipWrite{
+		{NotebookID: nb.ID, WordID: w2.ID, Tip: "重新生成的梨子技巧。", Position: 0},
+	}
+	if err := st.SaveReport(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	tips, err = st.ReportTips(ctx, r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tips) != 1 || tips[0].Word != "pear" || tips[0].WordID == nil || *tips[0].WordID != w2.ID {
+		t.Fatalf("tips after regeneration=%+v", tips)
+	}
+
+	// 删除单词后，快照仍保留 word/phonetic/translation，word_id 变为 nil。
+	if err := st.DeleteWord(ctx, nb.ID, w2.ID); err != nil {
+		t.Fatal(err)
+	}
+	tips, err = st.ReportTips(ctx, r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tips) != 1 {
+		t.Fatalf("tips after deletion=%+v", tips)
+	}
+	if tips[0].WordID != nil {
+		t.Fatalf("word id should be nil after deletion: %+v", tips[0])
+	}
+	if tips[0].NotebookID == nil || *tips[0].NotebookID != nb.ID ||
+		tips[0].NotebookName != "默认生词本" || tips[0].Word != "pear" ||
+		tips[0].Phonetic != "peə" || tips[0].Translation != "梨" {
+		t.Fatalf("snapshot after deletion=%+v", tips[0])
+	}
+
+	// 即使新报告不带技巧，旧的也必须被清空，且返回非 nil 空切片。
+	third := base
+	third.CutoffAt = second.CutoffAt.Add(time.Hour)
+	third.GeneratedAt = third.CutoffAt
+	if err := st.SaveReport(ctx, third); err != nil {
+		t.Fatal(err)
+	}
+	tips, err = st.ReportTips(ctx, r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tips == nil || len(tips) != 0 {
+		t.Fatalf("tips after empty regeneration=%+v, want non-nil empty", tips)
+	}
+}
+
+func TestReportTipsOrderedByPosition(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	u, nb, err := st.CreateFirstUser(ctx, "parent", "hash", "默认生词本")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var words []Word
+	for _, name := range []string{"apple", "pear", "cat"} {
+		w, err := st.AddWord(ctx, nb.ID, Word{Word: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		words = append(words, w)
+	}
+	now := time.Date(2026, 12, 11, 20, 0, 0, 0, time.UTC)
+	if err := st.SaveReport(ctx, SaveReportParams{
+		UserID: u.ID, ReportDate: "2026-12-11", Score: 90, NewlyLearnedCount: 3,
+		Comment: "评语", NextStep: "建议", Payload: []byte(`{}`), Model: "m",
+		CutoffAt: now, Trigger: ReportTriggerManual, GeneratedAt: now,
+		Tips: []ReportTipWrite{
+			{NotebookID: nb.ID, WordID: words[2].ID, Tip: "小猫爱捉老鼠，cat 就是猫。", Position: 2},
+			{NotebookID: nb.ID, WordID: words[0].ID, Tip: "谐音阿婆，阿婆爱吃苹果。", Position: 0},
+			{NotebookID: nb.ID, WordID: words[1].ID, Tip: "拆成 pe-ar，像切开一个梨。", Position: 1},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := st.ReportByUserDate(ctx, u.ID, "2026-12-11")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tips, err := st.ReportTips(ctx, r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []struct {
+		word     string
+		position int
+	}{{"apple", 0}, {"pear", 1}, {"cat", 2}}
+	if len(tips) != len(want) {
+		t.Fatalf("tips=%+v", tips)
+	}
+	for i, w := range want {
+		if tips[i].Word != w.word || tips[i].Position != w.position {
+			t.Fatalf("tip[%d]=%+v, want word=%q position=%d", i, tips[i], w.word, w.position)
+		}
+	}
+}
+
+func TestSaveReportTipRequiresOwnedWord(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	u, nb, err := st.CreateFirstUser(ctx, "parent", "hash", "默认生词本")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddWord(ctx, nb.ID, Word{Word: "apple"}); err != nil {
+		t.Fatal(err)
+	}
+	_, otherNB, err := st.CreateUser(ctx, "kid", "hash", "孩子的生词本")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := st.AddWord(ctx, otherNB.ID, Word{Word: "dog"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 11, 20, 0, 0, 0, time.UTC)
+	err = st.SaveReport(ctx, SaveReportParams{
+		UserID: u.ID, ReportDate: "2026-12-11", Score: 90, NewlyLearnedCount: 1,
+		Comment: "评语", NextStep: "建议", Payload: []byte(`{}`), Model: "m",
+		CutoffAt: now, Trigger: ReportTriggerManual, GeneratedAt: now,
+		Tips: []ReportTipWrite{
+			{NotebookID: otherNB.ID, WordID: foreign.ID, Tip: "编造的技巧内容。", Position: 0},
+		},
+	})
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("foreign tip word: %v, want ErrNotFound", err)
+	}
+	if _, err := st.ReportByUserDate(ctx, u.ID, "2026-12-11"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("report row should be rolled back: %v", err)
+	}
+}
+
 func TestSaveReportRejectsForeignWord(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()

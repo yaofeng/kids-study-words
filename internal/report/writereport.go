@@ -30,6 +30,7 @@ type WriteReportSubmission struct {
 	Comment           string                `json:"comment"`
 	NextStep          string                `json:"next_step"`
 	Recommendations   []WriteRecommendation `json:"recommendations"`
+	Tips              []WriteTip            `json:"tips"`
 }
 
 // WriteReportResult is the write_report tool output. Summary is presentation
@@ -148,11 +149,13 @@ type writeReportHashPayload struct {
 	Comment           string                `json:"comment"`
 	NextStep          string                `json:"next_step"`
 	Recommendations   []WriteRecommendation `json:"recommendations"`
+	Tips              []WriteTip            `json:"tips"`
 }
 
 // ResultHash is the canonical SHA-256 hex hash of the model-controlled report
-// fields. Recommendations are sorted by (notebook_id, word_id, reason), so the
-// same result submitted in another order hashes identically.
+// fields. Recommendations are sorted by (notebook_id, word_id, reason) and
+// tips by (notebook_id, word_id, tip), so the same result submitted in another
+// order hashes identically.
 func (in WriteReportSubmission) ResultHash() string {
 	recs := make([]WriteRecommendation, len(in.Recommendations))
 	copy(recs, in.Recommendations)
@@ -165,12 +168,24 @@ func (in WriteReportSubmission) ResultHash() string {
 		}
 		return recs[i].Reason < recs[j].Reason
 	})
+	tips := make([]WriteTip, len(in.Tips))
+	copy(tips, in.Tips)
+	sort.Slice(tips, func(i, j int) bool {
+		if tips[i].NotebookID != tips[j].NotebookID {
+			return tips[i].NotebookID < tips[j].NotebookID
+		}
+		if tips[i].WordID != tips[j].WordID {
+			return tips[i].WordID < tips[j].WordID
+		}
+		return tips[i].Tip < tips[j].Tip
+	})
 	raw, _ := json.Marshal(writeReportHashPayload{
 		Score:             in.Score,
 		NewlyLearnedCount: in.NewlyLearnedCount,
 		Comment:           in.Comment,
 		NextStep:          in.NextStep,
 		Recommendations:   recs,
+		Tips:              tips,
 	})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
@@ -211,6 +226,10 @@ func (t *Toolbox) WriteReport(ctx context.Context, in WriteReportSubmission) (Wr
 	if err != nil {
 		return WriteReportResult{}, err
 	}
+	tipCands := TipCandidatesFrom(data)
+	if err := ValidateReportTips(in.Tips, tipCands); err != nil {
+		return WriteReportResult{}, err
+	}
 	loc := t.location()
 	sets := SelectCandidates(data, loc)
 	validated, err := ValidateWriteReport(in, sets, data.Stats.DistinctWordCount)
@@ -234,6 +253,23 @@ func (t *Toolbox) WriteReport(ctx context.Context, in WriteReportSubmission) (Wr
 		positions[rec.NotebookID]++
 	}
 
+	// Display positions follow the deterministic candidate order, never the
+	// order the model submitted.
+	tipsByKey := make(map[Key]string, len(validated.Tips))
+	for _, tip := range validated.Tips {
+		tipsByKey[Key{NotebookID: tip.NotebookID, WordID: tip.WordID}] = tip.Tip
+	}
+	tips := make([]store.ReportTipWrite, 0, len(tipCands))
+	for position, cand := range tipCands {
+		key := Key{NotebookID: cand.NotebookID, WordID: cand.WordID}
+		tips = append(tips, store.ReportTipWrite{
+			NotebookID: cand.NotebookID,
+			WordID:     cand.WordID,
+			Tip:        tipsByKey[key],
+			Position:   position,
+		})
+	}
+
 	saved, err := t.store.WriteAgentReport(ctx, store.AgentReportParams{
 		RunID:          run.RunID,
 		IdempotencyKey: run.IdempotencyKey,
@@ -251,6 +287,7 @@ func (t *Toolbox) WriteReport(ctx context.Context, in WriteReportSubmission) (Wr
 
 		GeneratedAt:     store.TimeNow(),
 		Recommendations: recommendations,
+		Tips:            tips,
 		ResultHash:      validated.ResultHash(),
 	})
 	if err != nil {
@@ -271,7 +308,7 @@ func (t *Toolbox) WriteReport(ctx context.Context, in WriteReportSubmission) (Wr
 		Revision:    saved.Revision,
 		GeneratedAt: saved.GeneratedAt,
 		Duplicate:   saved.Duplicate,
-		Summary:     fmt.Sprintf("得分 %d 分，推荐 %d 个单词", validated.Score, len(validated.Recommendations)),
+		Summary:     fmt.Sprintf("得分 %d 分，推荐 %d 个单词，背诵技巧 %d 条", validated.Score, len(validated.Recommendations), len(tips)),
 	}
 	if !out.Duplicate {
 		if fn := t.savedCallback(); fn != nil {

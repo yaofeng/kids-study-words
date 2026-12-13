@@ -292,6 +292,39 @@ func TestResultHashNormalizesOrder(t *testing.T) {
 	}
 }
 
+func TestResultHashIncludesTipsOrderInsensitive(t *testing.T) {
+	a := WriteReportSubmission{
+		Score: 86, NewlyLearnedCount: 3, Comment: "评语", NextStep: "建议",
+		Tips: []WriteTip{
+			{NotebookID: 1, WordID: 11, Tip: "谐音阿婆，阿婆爱吃苹果。"},
+			{NotebookID: 2, WordID: 22, Tip: "拆成 ba-na-na，像三根香蕉排排坐。"},
+		},
+	}
+	b := a
+	b.Tips = []WriteTip{a.Tips[1], a.Tips[0]}
+	if a.ResultHash() != b.ResultHash() {
+		t.Fatalf("tip order changed hash: %q != %q", a.ResultHash(), b.ResultHash())
+	}
+
+	differentText := a
+	differentText.Tips = []WriteTip{a.Tips[0], {NotebookID: 2, WordID: 22, Tip: "完全不同的技巧内容。"}}
+	if a.ResultHash() == differentText.ResultHash() {
+		t.Fatal("different tip text produced the same hash")
+	}
+	differentWord := a
+	differentWord.Tips = []WriteTip{a.Tips[0], {NotebookID: 2, WordID: 23, Tip: "拆成 ba-na-na，像三根香蕉排排坐。"}}
+	if a.ResultHash() == differentWord.ResultHash() {
+		t.Fatal("different tip word produced the same hash")
+	}
+
+	nilTips := WriteReportSubmission{Score: 86, NewlyLearnedCount: 3, Comment: "评语", NextStep: "建议"}
+	emptyTips := nilTips
+	emptyTips.Tips = []WriteTip{}
+	if nilTips.ResultHash() != emptyTips.ResultHash() {
+		t.Fatalf("nil and empty tips differ: %q != %q", nilTips.ResultHash(), emptyTips.ResultHash())
+	}
+}
+
 // writeReportFixture is one user, one notebook with two words that already had
 // an answer before the report cutoff, and a running report run.
 type writeReportFixture struct {
@@ -492,6 +525,58 @@ func TestToolboxWriteReportRejectsInvalidSubmission(t *testing.T) {
 	}
 	if _, err := f.store.ReportByUserDate(ctx, f.user.ID, writeReportDate); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("invalid submission created a report: %v", err)
+	}
+}
+
+func TestToolboxWriteReportPersistsTipsInCandidateOrder(t *testing.T) {
+	f := newWriteReportFixture(t)
+	ctx := context.Background()
+	// 两个单词当天都答错过，才会成为背诵技巧候选。
+	for _, w := range f.words {
+		if _, _, err := f.store.AnswerWord(ctx, f.notebook.ID, w.ID, false,
+			f.cutoff.Add(-10*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sub := f.submission()
+	// 模型按 pear、apple 的相反顺序提交，入库必须仍按候选顺序（apple、pear）编号。
+	sub.Tips = []WriteTip{
+		{NotebookID: f.notebook.ID, WordID: f.words[1].ID, Tip: "梨花飘落，梨就是 pear。"},
+		{NotebookID: f.notebook.ID, WordID: f.words[0].ID, Tip: "阿婆爱吃苹果，apple 就是苹果。"},
+	}
+
+	// 少一条技巧必须整份拒绝，且不留下任何报告。
+	partial := sub
+	partial.Tips = sub.Tips[:1]
+	if _, err := f.toolbox.WriteReport(ctx, partial); err == nil {
+		t.Fatal("tip missing full coverage was accepted")
+	}
+	if _, err := f.store.ReportByUserDate(ctx, f.user.ID, writeReportDate); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("rejected tips created a report: %v", err)
+	}
+
+	got, err := f.toolbox.WriteReport(ctx, sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got.Summary, "背诵技巧 2 条") {
+		t.Fatalf("summary = %q", got.Summary)
+	}
+	tips, err := f.store.ReportTips(ctx, got.ReportID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tips) != 2 {
+		t.Fatalf("tips = %+v", tips)
+	}
+	if tips[0].WordID == nil || *tips[0].WordID != f.words[0].ID || tips[0].Word != "apple" ||
+		tips[0].Translation != "翻译" || tips[0].Position != 0 ||
+		tips[0].Tip != "阿婆爱吃苹果，apple 就是苹果。" {
+		t.Fatalf("first tip = %+v", tips[0])
+	}
+	if tips[1].WordID == nil || *tips[1].WordID != f.words[1].ID || tips[1].Word != "pear" ||
+		tips[1].Position != 1 || tips[1].Tip != "梨花飘落，梨就是 pear。" {
+		t.Fatalf("second tip = %+v", tips[1])
 	}
 }
 
