@@ -112,6 +112,15 @@ func (c *Client) Examples(ctx context.Context, word, translation string, forms [
 	return parseExamples(content, forms)
 }
 
+// Complete sends one chat completion request with a caller-supplied system
+// message and user prompt, and returns the assistant message content.
+func (c *Client) Complete(ctx context.Context, system, userPrompt string, temperature float64) (string, error) {
+	if !c.Enabled() {
+		return "", errors.New("ai: client is not configured")
+	}
+	return c.complete(ctx, system, userPrompt, temperature)
+}
+
 // StatusError is a non-2xx response from the chat completion endpoint.
 type StatusError struct {
 	Code int
