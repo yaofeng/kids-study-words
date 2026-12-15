@@ -386,9 +386,9 @@ func TestChatTouchTargetsMeetMinimum(t *testing.T) {
 
 func TestRecallStartNarrowSelectFitsLabel(t *testing.T) {
 	css := readInputCSS(t)
-	narrow := mediaBlock(css, "@media (max-width: 360px)")
+	narrow := mediaBlock(css, "@media (max-width: 420px)")
 	if narrow == "" {
-		t.Fatal("input.css is missing the ≤360px recall range rules")
+		t.Fatal("input.css is missing the ≤420px recall range rules")
 	}
 	for _, want := range []string{
 		".scope-select",
@@ -399,7 +399,7 @@ func TestRecallStartNarrowSelectFitsLabel(t *testing.T) {
 		"padding-right: .25rem",
 	} {
 		if !strings.Contains(narrow, want) {
-			t.Fatalf("≤360px media block missing %q:\n%s", want, narrow)
+			t.Fatalf("≤420px media block missing %q:\n%s", want, narrow)
 		}
 	}
 }
