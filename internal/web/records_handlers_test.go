@@ -19,27 +19,6 @@ func TestRecordsRedirectsWithoutValidDate(t *testing.T) {
 	}
 }
 
-func TestRecordsFilterByNotebook(t *testing.T) {
-	tc := newAuthedTestClient(t)
-	a := tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
-	other, err := tc.store.CreateNotebook(context.Background(), tc.user.ID, "另一本")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := tc.seedWord(other.ID, "grape", "n. 葡萄")
-	at := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
-	if _, _, err := tc.store.AnswerWord(context.Background(), tc.notebook.ID, a.ID, true, at); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := tc.store.AnswerWord(context.Background(), other.ID, c.ID, true, at); err != nil {
-		t.Fatal(err)
-	}
-	body := tc.get(fmt.Sprintf("/records?date=2026-12-11&notebook=%d", tc.notebook.ID)).Body.String()
-	if !strings.Contains(body, "apple") || strings.Contains(body, "grape") {
-		t.Fatalf("filter failed: %s", body)
-	}
-}
-
 func TestRecordsDateViewShowsOnlyThatDay(t *testing.T) {
 	tc := newAuthedTestClient(t)
 	apple := tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
@@ -56,14 +35,18 @@ func TestRecordsDateViewShowsOnlyThatDay(t *testing.T) {
 		t.Fatalf("date filter failed: %s", body)
 	}
 	for _, want := range []string{
-		`href="/reports/2026-12-11"`, "返回学习记录详情",
-		`<input type="hidden" name="date" value="2026-12-11">`,
+		`class="back-link" href="/reports/2026-12-11">← 返回学习记录详情</a>`,
+		`<h1 class="page-title">回忆记录</h1>`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing %q", want)
 		}
 	}
-	for _, forbidden := range []string{"查看全部", "加载更早", `hx-get="/records`, `id="load-more"`} {
+	for _, forbidden := range []string{
+		"查看全部", "加载更早", `hx-get="/records`, `id="load-more"`,
+		"按天看看认识了多少", `class="page-subtitle"`, `name="notebook"`,
+		`action="/records"`, `class="filter-row"`,
+	} {
 		if strings.Contains(body, forbidden) {
 			t.Fatalf("date view must not contain %q", forbidden)
 		}
@@ -119,18 +102,6 @@ func TestRecordsDateViewHasNoLoadMore(t *testing.T) {
 	}
 }
 
-func TestRecordsIgnoresForeignNotebookFilter(t *testing.T) {
-	tc := newAuthedTestClient(t)
-	w := tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
-	if _, _, err := tc.store.AnswerWord(context.Background(), tc.notebook.ID, w.ID, true, time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)); err != nil {
-		t.Fatal(err)
-	}
-	body := tc.get("/records?date=2026-12-11&notebook=99999").Body.String()
-	if !strings.Contains(body, "apple") {
-		t.Fatalf("invalid filter should fall back to all: %s", body)
-	}
-}
-
 func TestRecordsDateFilter(t *testing.T) {
 	tc := newAuthedTestClient(t)
 	apple := tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
@@ -151,9 +122,14 @@ func TestRecordsDateFilter(t *testing.T) {
 	if strings.Contains(body, "查看全部") {
 		t.Fatalf("date view must not contain 查看全部: %s", body)
 	}
-	for _, want := range []string{"返回学习记录详情", `<input type="hidden" name="date" value="2026-12-11">`} {
+	for _, want := range []string{"返回学习记录详情", `class="back-link"`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing %q: %s", want, body)
+		}
+	}
+	for _, forbidden := range []string{`name="notebook"`, `action="/records"`} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("date view must not contain %q: %s", forbidden, body)
 		}
 	}
 }
@@ -162,8 +138,7 @@ func TestRecordsBackLinkValidatesRunOwnershipAndDate(t *testing.T) {
 	tc := newAuthedTestClient(t)
 	createTestRun(t, tc.store, tc.user.ID, "run-1", "2026-12-11", time.Now().UTC())
 	ok := tc.get("/records?date=2026-12-11&run=run-1").Body.String()
-	if !strings.Contains(ok, `href="/reports/2026-12-11?run=run-1"`) ||
-		!strings.Contains(ok, `<input type="hidden" name="run" value="run-1">`) {
+	if !strings.Contains(ok, `class="back-link" href="/reports/2026-12-11?run=run-1"`) {
 		t.Fatalf("valid run not preserved: %s", ok)
 	}
 	wrongDate := tc.get("/records?date=2026-12-10&run=run-1").Body.String()
@@ -199,5 +174,39 @@ func TestRecordsHighlightsReportsNav(t *testing.T) {
 		if strings.Contains(body, forbidden) {
 			t.Fatalf("records page must not contain %q", forbidden)
 		}
+	}
+}
+
+func TestRecordsRemovedSubtitleAndNotebookFilter(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	apple := tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
+	other, err := tc.store.CreateNotebook(context.Background(), tc.user.ID, "另一本")
+	if err != nil {
+		t.Fatal(err)
+	}
+	grape := tc.seedWord(other.ID, "grape", "n. 葡萄")
+	at := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	if _, _, err := tc.store.AnswerWord(context.Background(), tc.notebook.ID, apple.ID, true, at); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := tc.store.AnswerWord(context.Background(), other.ID, grape.ID, true, at.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	// The old notebook query parameter is ignored: the page shows all notebooks'
+	// records for the day and no longer renders a filter control.
+	body := tc.get(fmt.Sprintf("/records?date=2026-12-11&notebook=%d", tc.notebook.ID)).Body.String()
+	if !strings.Contains(body, "apple") || !strings.Contains(body, "grape") {
+		t.Fatalf("notebook filter should be gone; got: %s", body)
+	}
+	for _, forbidden := range []string{
+		"按天看看认识了多少", `class="page-subtitle"`, `name="notebook"`,
+		`action="/records"`, `<select`, "筛选",
+	} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("records page must not contain %q: %s", forbidden, body)
+		}
+	}
+	if !strings.Contains(body, `class="back-link"`) {
+		t.Fatalf("records page must use .back-link: %s", body)
 	}
 }

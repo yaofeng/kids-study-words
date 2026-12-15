@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/static/app.css?v={{.AssetVersion}}">
   <script src="/static/htmx.min.js?v={{.AssetVersion}}" defer></script>
   <script src="/static/app.js?v={{.AssetVersion}}" defer></script>
+  <script src="/static/markdown.js?v={{.AssetVersion}}" defer></script>
   <script src="/static/chat.js?v={{.AssetVersion}}" defer></script>
 </head>
 <body class="min-h-screen bg-sky font-rounded text-ink" data-user="{{.User.Username}}" hx-headers='{"X-CSRF-Token":"{{.CSRF}}"}'>
