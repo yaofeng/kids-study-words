@@ -287,6 +287,10 @@ func TestChatDesktopPanelExpanded(t *testing.T) {
 			t.Fatalf("desktop .chat-panel missing %q: %q", want, rule)
 		}
 	}
+	narrow := cssMediaBlockContaining(css, "@media (min-width: 768px)", ".chat-panel")
+	if narrow == "" || !strings.Contains(narrow, "width: min(570px, calc(100vw - 18rem - 2rem))") {
+		t.Fatalf("narrow desktop chat panel must not overlap the sidebar: %q", narrow)
+	}
 	media := cssMediaBlock(css, "@media (max-width: 767px)")
 	if media == "" || !strings.Contains(media, "width: 100%") || !strings.Contains(media, "max-height: 85dvh") {
 		t.Fatalf("mobile chat panel contract changed: %q", media)
@@ -330,4 +334,20 @@ func cssMediaBlock(css, query string) string {
 		}
 	}
 	return ""
+}
+
+func cssMediaBlockContaining(css, query, needle string) string {
+	offset := 0
+	for {
+		rel := strings.Index(css[offset:], query)
+		if rel < 0 {
+			return ""
+		}
+		start := offset + rel
+		block := cssMediaBlock(css[start:], query)
+		if strings.Contains(block, needle) {
+			return block
+		}
+		offset = start + len(query)
+	}
 }

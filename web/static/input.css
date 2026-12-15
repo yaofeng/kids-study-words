@@ -1789,3 +1789,9 @@
   .scope-range-name { flex-wrap: wrap; }
   .scope-select { flex: 1 1 100%; width: 100%; min-width: 0; padding-left: .25rem; padding-right: .25rem; }
 }
+
+@media (min-width: 768px) {
+  .chat-panel {
+    width: min(570px, calc(100vw - 18rem - 2rem));
+  }
+}
