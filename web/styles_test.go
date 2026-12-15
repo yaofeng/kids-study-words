@@ -266,3 +266,9 @@ func TestNotebookCardOverlayLayering(t *testing.T) {
 		t.Fatal("internal controls must sit above the overlay link")
 	}
 }
+
+func TestReportListLinkFillsCard(t *testing.T) {
+	if !strings.Contains(ruleBlock(readInputCSS(t), ".report-list-link"), "display: block") {
+		t.Fatal(".report-list-link must fill the card")
+	}
+}

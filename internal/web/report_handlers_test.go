@@ -386,3 +386,63 @@ func TestNavHasReportTab(t *testing.T) {
 		t.Fatalf("nav missing reports tab: %s", body)
 	}
 }
+
+func TestReportsPageTitleCopyAndWholeCardLinks(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	saveTestReport(t, tc, "2026-12-11", 86, 4, 1, []byte(`{}`), nil)
+	body := tc.get("/reports").Body.String()
+	for _, want := range []string{
+		`<h1 class="page-title">学习记录</h1>`,
+		`<a class="report-list-link" href="/reports/2026-12-11">`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %q: %s", want, body)
+		}
+	}
+	for _, forbidden := range []string{
+		"每天 23:00 汇总当天的练习", `class="report-list-date"`, "学习报告</h1>",
+	} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("should not contain %q", forbidden)
+		}
+	}
+	if got := strings.Count(body, `href="/reports/2026-12-11"`); got != 1 {
+		t.Fatalf("each report card should expose exactly one link, got %d", got)
+	}
+}
+
+func TestReportsEmptyCopyAndOlderLink(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	if body := tc.get("/reports").Body.String(); !strings.Contains(body, "还没有学习记录") {
+		t.Fatalf("empty copy missing: %s", body)
+	}
+	base := time.Date(2026, 12, 1, 23, 0, 0, 0, time.UTC)
+	for i := 0; i < 31; i++ {
+		date := base.AddDate(0, 0, -i).Format("2006-01-02")
+		if err := tc.store.SaveReportFailure(context.Background(), store.FailureParams{
+			UserID: tc.user.ID, ReportDate: date, Status: store.ReportStatusSkipped,
+			LastError: "skip", CutoffAt: base.AddDate(0, 0, -i),
+			Trigger: store.ReportTriggerScheduled, Now: base.AddDate(0, 0, -i),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := tc.get("/reports").Body.String()
+	if !strings.Contains(body, "更早的记录") || strings.Contains(body, "更早的报告") {
+		t.Fatalf("older link copy wrong: %s", body)
+	}
+}
+
+func TestReportDetailBackLinkCarriesRecordsURLAndRun(t *testing.T) {
+	tc := newRunnerClient(t, &fakeReportRunner{})
+	saveTestReport(t, tc, "2026-12-11", 86, 4, 1, []byte(`{}`), nil)
+	createTestRun(t, tc.store, tc.user.ID, "run-1", "2026-12-11", time.Now().UTC())
+	body := tc.get("/reports/2026-12-11").Body.String()
+	if !strings.Contains(body, `← 学习记录`) || !strings.Contains(body, `/records?date=2026-12-11"`) {
+		t.Fatalf("default records URL/back link wrong: %s", body)
+	}
+	withRun := tc.get("/reports/2026-12-11?run=run-1").Body.String()
+	if !strings.Contains(withRun, `/records?date=2026-12-11&amp;run=run-1`) {
+		t.Fatalf("run version missing from records URL: %s", withRun)
+	}
+}

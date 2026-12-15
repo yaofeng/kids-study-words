@@ -1138,11 +1138,15 @@
   padding: 1rem 1.25rem;
 }
 
-.report-list-date {
+.report-list-when {
   font-weight: 800;
   color: #1e2d42;
   text-decoration: none;
 }
+
+.report-list-link { display: block; color: inherit; text-decoration: none; border-radius: inherit; }
+.report-list-link:hover { text-decoration: underline; }
+.report-list-link:focus-visible { outline: 3px solid #1F73D6; outline-offset: 4px; }
 
 .report-list-summary {
   margin-top: .35rem;

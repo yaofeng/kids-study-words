@@ -1,6 +1,6 @@
 {{define "content"}}
 <header class="page-head">
-  <a class="back-link" href="/reports">← 学习报告</a>
+  <a class="back-link" href="/reports">← 学习记录</a>
   <div class="detail-head">
     <div>
       <h1 class="page-title">{{.Date}} · {{.Weekday}}</h1>
@@ -10,7 +10,7 @@
       <details class="detail-menu" data-detail-menu>
         <summary class="btn detail-menu-trigger" aria-label="更多操作" aria-expanded="false">⋯</summary>
         <div class="card detail-menu-panel">
-          <a class="detail-menu-item" href="/records?date={{.Date}}">查看当天的回忆记录</a>
+          <a class="detail-menu-item" href="{{.RecordsURL}}">查看当天的回忆记录</a>
           {{if and .AgentEnabled (not .Live) (not .GoRecall)}}
           <form method="post" action="/reports/{{.Date}}/runs" class="detail-menu-form">
             {{template "csrf" .}}

@@ -126,6 +126,7 @@ type reportDetailData struct {
 	ForceGenerate          bool
 	GoRecall               bool
 	RunID                  string
+	RecordsURL             string
 	EventURL               string
 	Live                   bool
 	Autostart              bool
@@ -165,7 +166,7 @@ func (s *Server) handleReportsList(w http.ResponseWriter, r *http.Request) {
 	if len(reports) > 0 {
 		data.Before = reports[len(reports)-1].ReportDate
 	}
-	base, ok := s.pageData(w, r, "学习报告", "reports")
+	base, ok := s.pageData(w, r, "学习记录", "reports")
 	if !ok {
 		return
 	}
@@ -281,6 +282,10 @@ func (s *Server) buildReportDetail(w http.ResponseWriter, r *http.Request, dateS
 		Weekday:      s.Weekday(date),
 		HasReport:    hasReport,
 		AgentEnabled: s.reportAgent != nil,
+		RecordsURL:   "/records?date=" + dateStr,
+	}
+	if hasRun && r.URL.Query().Get("run") != "" {
+		data.RecordsURL += "&run=" + url.QueryEscape(run.RunID)
 	}
 	runningFresh := false
 	if hasReport {
@@ -476,7 +481,7 @@ func buildReportProcess(run store.ReportRun) *reportProcessView {
 }
 
 func (s *Server) renderReportDetail(w http.ResponseWriter, r *http.Request, data reportDetailData) {
-	base, ok := s.pageData(w, r, "学习报告", "reports")
+	base, ok := s.pageData(w, r, "学习记录", "reports")
 	if !ok {
 		return
 	}
