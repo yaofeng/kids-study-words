@@ -1,12 +1,13 @@
 {{define "content"}}
 <header class="page-head">
+  <a class="btn" href="{{.BackURL}}">← 返回学习记录详情</a>
   <h1 class="page-title">回忆记录</h1>
   <p class="page-subtitle">按天看看认识了多少、卡住了哪些。</p>
 </header>
 
-{{if .Date}}<p class="card filter-row muted-text">只看 {{.Date}} 的记录 · <a class="link" href="/records">查看全部</a></p>{{end}}
-
 <form class="card filter-row" method="get" action="/records">
+  <input type="hidden" name="date" value="{{.Date}}">
+  {{if .RunID}}<input type="hidden" name="run" value="{{.RunID}}">{{end}}
   <label class="field">
     <span class="field-label">生词本</span>
     <select class="input select" name="notebook" data-auto-submit>
@@ -21,5 +22,4 @@
 </form>
 
 <div id="records-list">{{template "records_days" .}}</div>
-{{if not .Date}}{{template "records_more" .}}{{end}}
 {{end}}

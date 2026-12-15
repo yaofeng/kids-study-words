@@ -6,6 +6,15 @@ import (
 	"testing"
 )
 
+func readInputCSS(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile("static/input.css")
+	if err != nil {
+		t.Fatalf("read input.css: %v", err)
+	}
+	return string(data)
+}
+
 func ruleBlock(css, selector string) string {
 	marker := selector + " {"
 	start := strings.Index(css, marker)
@@ -78,11 +87,14 @@ func TestIconsAreInlineSVG(t *testing.T) {
 		}
 	}
 
-	if got := strings.Count(string(partials), `class="nav-icon"`); got != 6 {
-		t.Errorf("nav should use 6 inline SVG icons, got %d", got)
+	if got := strings.Count(string(partials), `class="nav-icon"`); got != 4 {
+		t.Errorf("nav should use 4 inline SVG icons, got %d", got)
 	}
 	if !strings.Contains(string(partials), `href="/reports"`) {
 		t.Error("nav should link to /reports")
+	}
+	if strings.Contains(string(partials), `href="/recall"`) || strings.Contains(string(partials), `href="/records"`) {
+		t.Error("nav must not link to /recall or /records")
 	}
 	if !strings.Contains(string(notebooks), `{{template "icon_settings"}}`) {
 		t.Error("the notebook settings button should use the inline SVG icon")
@@ -97,11 +109,22 @@ func TestNavReportSlot(t *testing.T) {
 	css := string(data)
 	for _, want := range []string{
 		`[data-active="reports"]`,
-		"/ 6",
+		"/ 4",
 	} {
 		if !strings.Contains(css, want) {
 			t.Errorf("input.css is missing %q", want)
 		}
+	}
+	for _, forbidden := range []string{`[data-active="recall"]`, `[data-active="records"]`} {
+		if strings.Contains(css, forbidden) {
+			t.Errorf("input.css still contains %q", forbidden)
+		}
+	}
+	if !strings.Contains(ruleBlock(css, `.app-nav[data-active="reports"] .nav-droplet`), "--droplet-i: 2") {
+		t.Error("reports must sit at nav slot 2")
+	}
+	if !strings.Contains(ruleBlock(css, `.app-nav[data-active="settings"] .nav-droplet`), "--droplet-i: 3") {
+		t.Error("settings must sit at nav slot 3")
 	}
 }
 
@@ -229,5 +252,34 @@ func TestNavHitAreasAndSafeArea(t *testing.T) {
 
 	if !strings.Contains(ruleBlock(css, ".app-nav"), "backdrop-filter") {
 		t.Error(".app-nav should use backdrop-filter")
+	}
+}
+
+func TestNotebookCardOverlayLayering(t *testing.T) {
+	css := readInputCSS(t)
+	link := ruleBlock(css, ".notebook-link::after")
+	if !strings.Contains(link, "position: absolute") || !strings.Contains(link, "inset: 0") {
+		t.Fatal(".notebook-link::after must cover the entire card")
+	}
+	if !strings.Contains(ruleBlock(css, ".notebook-card .notebook-foot"), "z-index: 2") ||
+		!strings.Contains(ruleBlock(css, ".notebook-card .notebook-settings"), "z-index: 2") {
+		t.Fatal("internal controls must sit above the overlay link")
+	}
+}
+
+func TestReportListLinkFillsCard(t *testing.T) {
+	if !strings.Contains(ruleBlock(readInputCSS(t), ".report-list-link"), "display: block") {
+		t.Fatal(".report-list-link must fill the card")
+	}
+}
+
+func TestReportListLinkCoversWholeCard(t *testing.T) {
+	css := readInputCSS(t)
+	link := ruleBlock(css, ".report-list-link")
+	if !strings.Contains(link, "display: block") || !strings.Contains(link, "padding: 1rem 1.25rem") {
+		t.Fatal(".report-list-link must cover the card including its padding")
+	}
+	if item := ruleBlock(css, ".report-list-item"); !strings.Contains(item, "padding: 0") {
+		t.Fatal(".report-list-item must not keep padding outside the link")
 	}
 }

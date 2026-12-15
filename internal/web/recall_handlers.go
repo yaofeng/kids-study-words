@@ -43,12 +43,8 @@ type summaryData struct {
 	SummaryRetryURL string
 }
 
-func (s *Server) handleRecallSelect(w http.ResponseWriter, r *http.Request) {
-	base, ok := s.pageData(w, r, "回忆单词", "recall")
-	if !ok {
-		return
-	}
-	_ = s.renderer.page(w, http.StatusOK, "recall_select", base)
+func (s *Server) handleRecallRedirect(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, "/notebooks", http.StatusSeeOther)
 }
 
 // loadRecallNotebook validates {id} belongs to the current user.
@@ -158,7 +154,7 @@ func (s *Server) handleRecallPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	base, ok := s.pageData(w, r, nb.Name, "recall")
+	base, ok := s.pageData(w, r, nb.Name, "notebooks")
 	if !ok {
 		return
 	}
@@ -264,6 +260,7 @@ func (s *Server) handleRecallReveal(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	s.recall.Reveal(currentUser(r).ID, nb.ID, wordID)
 	state := s.recall.Snapshot(currentUser(r).ID)
 	_ = s.renderer.fragment(w, http.StatusOK, "recall_reveal", recallView{
 		Notebook: nb,
@@ -369,7 +366,7 @@ func (s *Server) handleRecallSummary(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	base, ok := s.pageData(w, r, "本轮小结", "recall")
+	base, ok := s.pageData(w, r, "本轮小结", "notebooks")
 	if !ok {
 		return
 	}

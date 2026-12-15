@@ -1,34 +1,35 @@
 {{define "content"}}
 <header class="page-head">
-  <h1 class="page-title">学习报告</h1>
-  <p class="page-subtitle">每天 23:00 汇总当天的练习；回忆结束后也可以立即生成。</p>
+  <h1 class="page-title">学习记录</h1>
 </header>
 {{if not .AIEnabled}}<p class="alert alert-error" role="alert">学习报告需要配置 AI 后才能启用。</p>{{end}}
 {{if .Reports}}
 <ul class="report-list">
   {{range .Reports}}
   <li class="card report-list-item">
-    <a class="report-list-date" href="/reports/{{.Date}}">{{.Date}} · {{.Weekday}}</a>
-    {{if eq .Status "success"}}
-    <p class="report-list-summary">得分 {{.Score}} · 新学会 {{.NewlyLearned}} 个单词{{if gt .Revision 1}} <span class="badge badge-default">已更新</span>{{end}}</p>
-    {{else if eq .Status "skipped_insufficient_answers"}}
-    <p class="muted-text">当天回忆不足 20 次，未生成报告。</p>
-    {{else if eq .Status "running"}}
-    <p class="muted-text">正在生成…</p>
-    {{else if eq .Status "agent_budget_exceeded"}}
-    <p class="muted-text">分析步骤超出上限，本次报告未完成，可点开重新生成。</p>
-    {{else if eq .Status "canceled"}}
-    <p class="muted-text">本次生成已停止，可点开重新生成。</p>
-    {{else if eq .Status "timeout"}}
-    <p class="muted-text">分析超时了，可点开重新生成。</p>
-    {{else}}
-    <p class="muted-text">生成失败，可点开重新生成。</p>
-    {{end}}
+    <a class="report-list-link" href="/reports/{{.Date}}">
+      <span class="report-list-when">{{.Date}} · {{.Weekday}}</span>
+      {{if eq .Status "success"}}
+      <p class="report-list-summary">得分 {{.Score}} · 新学会 {{.NewlyLearned}} 个单词{{if gt .Revision 1}} <span class="badge badge-default">已更新</span>{{end}}</p>
+      {{else if eq .Status "skipped_insufficient_answers"}}
+      <p class="muted-text">当天回忆不足 20 次，未生成报告。</p>
+      {{else if eq .Status "running"}}
+      <p class="muted-text">正在生成…</p>
+      {{else if eq .Status "agent_budget_exceeded"}}
+      <p class="muted-text">分析步骤超出上限，本次报告未完成，可点开重新生成。</p>
+      {{else if eq .Status "canceled"}}
+      <p class="muted-text">本次生成已停止，可点开重新生成。</p>
+      {{else if eq .Status "timeout"}}
+      <p class="muted-text">分析超时了，可点开重新生成。</p>
+      {{else}}
+      <p class="muted-text">生成失败，可点开重新生成。</p>
+      {{end}}
+    </a>
   </li>
   {{end}}
 </ul>
-{{if .HasMore}}<p class="load-more"><a class="btn" href="/reports?before={{.Before}}">更早的报告</a></p>{{end}}
+{{if .HasMore}}<p class="load-more"><a class="btn" href="/reports?before={{.Before}}">更早的记录</a></p>{{end}}
 {{else}}
-<p class="card empty-state">还没有学习报告。</p>
+<p class="card empty-state">还没有学习记录。</p>
 {{end}}
 {{end}}

@@ -22,6 +22,11 @@ type Config struct {
 	// runs from the report page.
 	ReportAgentMaxLLMCalls int
 	ReportAgentTimeout     time.Duration
+
+	// Chat assistant bounds. Chat and report use separate budgets; chat
+	// proposals expire after a fixed 10 minutes.
+	ChatAgentMaxLLMCalls int
+	ChatAgentTimeout     time.Duration
 }
 
 // Default report agent bounds: one run may use at most 24 model calls and
@@ -29,6 +34,8 @@ type Config struct {
 const (
 	defaultReportAgentMaxLLMCalls = 24
 	defaultReportAgentTimeout     = 10 * time.Minute
+	defaultChatAgentMaxLLMCalls   = 32
+	defaultChatAgentTimeout       = 10 * time.Minute
 )
 
 // Load reads configuration through getenv, applying defaults. An invalid TZ,
@@ -49,6 +56,12 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.ReportAgentTimeout, err = durationOr(getenv, "REPORT_AGENT_TIMEOUT", defaultReportAgentTimeout); err != nil {
+		return Config{}, err
+	}
+	if cfg.ChatAgentMaxLLMCalls, err = positiveIntOr(getenv, "CHAT_AGENT_MAX_LLM_CALLS", defaultChatAgentMaxLLMCalls); err != nil {
+		return Config{}, err
+	}
+	if cfg.ChatAgentTimeout, err = durationOr(getenv, "CHAT_AGENT_TIMEOUT", defaultChatAgentTimeout); err != nil {
 		return Config{}, err
 	}
 

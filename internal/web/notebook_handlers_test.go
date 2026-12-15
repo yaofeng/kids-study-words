@@ -121,12 +121,31 @@ func TestDeleteNotebookRequiresCurrentPassword(t *testing.T) {
 	}
 }
 
-func TestNotebooksPageHasBrowseButton(t *testing.T) {
+func TestNotebookCardIsWholeClickableLink(t *testing.T) {
 	tc := newAuthedTestClient(t)
-	tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
 	body := tc.get("/notebooks").Body.String()
-	if !strings.Contains(body, "浏览") || !strings.Contains(body, fmt.Sprintf(`href="/notebooks/%d"`, tc.notebook.ID)) {
-		t.Fatalf("browse button missing: %s", body)
+	link := fmt.Sprintf(`<a class="notebook-link" href="/notebooks/%d">默认生词本</a>`, tc.notebook.ID)
+	if !strings.Contains(body, link) {
+		t.Fatalf("missing whole-card link %q: %s", link, body)
+	}
+	if strings.Contains(body, ">浏览<") {
+		t.Fatal("the 浏览 button must be removed")
+	}
+	if strings.Contains(body, `class="notebook-link"`) && strings.Count(body, `class="notebook-link"`) != 1 {
+		t.Fatal("each notebook card must have exactly one detail link")
+	}
+	for _, want := range []string{
+		`data-settings-toggle`, `aria-controls="notebook-settings-`,
+		fmt.Sprintf(`action="/notebooks/%d/rename"`, tc.notebook.ID),
+		fmt.Sprintf(`action="/notebooks/%d/default"`, tc.notebook.ID),
+		fmt.Sprintf(`action="/notebooks/%d/delete"`, tc.notebook.ID),
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing internal control %q", want)
+		}
+	}
+	if strings.Contains(link, "<form") || strings.Contains(link, "<button") {
+		t.Fatal("detail link must not wrap forms or buttons")
 	}
 	if !strings.Contains(body, `name="password"`) {
 		t.Fatalf("delete form should ask for the password: %s", body)
@@ -175,7 +194,6 @@ func TestNotebookCardUsesSettingsMenu(t *testing.T) {
 		"data-settings-toggle",
 		`aria-label="生词本设置"`,
 		"notebook-settings",
-		"浏览",
 		"重命名",
 		"删除",
 		`name="password"`,

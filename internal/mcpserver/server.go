@@ -3,7 +3,6 @@ package mcpserver
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -14,15 +13,12 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/yaofeng/kids-study-words/internal/auth"
-	"github.com/yaofeng/kids-study-words/internal/dict"
 	"github.com/yaofeng/kids-study-words/internal/store"
+	"github.com/yaofeng/kids-study-words/internal/toolregistry"
 )
 
 // Dictionary is the subset of the word dictionary the MCP tools need.
-type Dictionary interface {
-	Lookup(ctx context.Context, word string) (dict.Entry, error)
-	Examples(ctx context.Context, word, exchange string, limit int) ([]dict.Sentence, error)
-}
+type Dictionary = toolregistry.Dictionary
 
 // Config supplies the dependencies and environment shared by every tool.
 type Config struct {
@@ -31,14 +27,7 @@ type Config struct {
 	Location *time.Location
 	Version  string
 	Now      func() time.Time
-}
-
-// toolError logs an unexpected store or dependency failure and returns a short
-// message safe to show the MCP client. Deliberate validation errors keep their
-// own specific text and must not use this helper.
-func toolError(action string, err error) error {
-	slog.Error(action, "err", err)
-	return fmt.Errorf("操作失败，请稍后重试")
+	Tools    *toolregistry.Set
 }
 
 // newServer builds one user's MCP server; every tool closes over userID.
@@ -48,10 +37,7 @@ func newServer(cfg Config, userID int64) *mcp.Server {
 	}, &mcp.ServerOptions{
 		Instructions: "所有操作都作用于当前访问令牌对应的账号。除 query_recall_logs 的日期参数（YYYY-MM-DD，按服务器时区解释）外，所有时间字段均为 UTC（RFC3339）。需要学习分析时，请用 query_recall_logs 获取原始记录后自行计算。",
 	})
-	registerNotebookTools(s, cfg, userID)
-	registerWordTools(s, cfg, userID)
-	registerGroupTools(s, cfg, userID)
-	registerRecallTools(s, cfg, userID)
+	registerRegistryTools(s, cfg.Tools, userID)
 	return s
 }
 
@@ -63,6 +49,11 @@ func NewHandler(cfg Config) http.Handler {
 	}
 	if cfg.Location == nil {
 		cfg.Location = time.Local
+	}
+	if cfg.Tools == nil {
+		cfg.Tools = toolregistry.New(toolregistry.Config{
+			Store: cfg.Store, Dict: cfg.Dict, Location: cfg.Location, Now: cfg.Now,
+		})
 	}
 
 	verifier := func(ctx context.Context, token string, _ *http.Request) (*sdkauth.TokenInfo, error) {

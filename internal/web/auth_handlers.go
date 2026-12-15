@@ -254,6 +254,13 @@ func (s *Server) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(sessionCookieName); err == nil && c.Value != "" {
+		if s.chat != nil {
+			hash := auth.HashToken(c.Value)
+			if sess := currentSession(r); sess != nil {
+				hash = sess.TokenHash
+			}
+			s.chat.Logout(r.Context(), currentUser(r).ID, hash)
+		}
 		if err := s.store.DeleteSession(r.Context(), auth.HashToken(c.Value)); err != nil {
 			s.fail(w, r, err)
 			return

@@ -164,7 +164,7 @@ func (s *Server) recallStartView(w http.ResponseWriter, r *http.Request, nb stor
 		s.fail(w, r, err)
 		return recallStartData{}, false
 	}
-	base, ok := s.pageData(w, r, nb.Name, "recall")
+	base, ok := s.pageData(w, r, nb.Name, "notebooks")
 	if !ok {
 		return recallStartData{}, false
 	}

@@ -20,13 +20,12 @@
   {{range .Notebooks}}
   <li class="card notebook-card">
     <div class="notebook-line">
-      <h2 class="notebook-name">{{.Name}}</h2>
+      <h2 class="notebook-name"><a class="notebook-link" href="/notebooks/{{.ID}}">{{.Name}}</a></h2>
       {{if .IsDefault}}<span class="badge badge-default">默认</span>{{end}}
     </div>
     <p class="notebook-meta">{{.WordCount}} 个单词 · <span class="hidden sm:inline">更新于 </span>{{FormatDate .UpdatedAt}}</p>
 
     <div class="notebook-foot">
-      <a class="btn" href="/notebooks/{{.ID}}">浏览</a>
       <button class="btn btn-icon" type="button" data-settings-toggle
               aria-controls="notebook-settings-{{.ID}}" aria-expanded="false"
               aria-label="生词本设置" title="设置">{{template "icon_settings"}}</button>
@@ -39,12 +38,10 @@
         <button class="btn" type="submit">重命名</button>
       </form>
 
-      {{if not .IsDefault}}
       <form method="post" action="/notebooks/{{.ID}}/default">
         {{template "csrf" $}}
         <button class="btn" type="submit">设为默认</button>
       </form>
-      {{end}}
 
       <form method="post" action="/notebooks/{{.ID}}/delete" class="delete-form">
         {{template "csrf" $}}

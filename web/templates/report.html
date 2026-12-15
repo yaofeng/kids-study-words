@@ -1,6 +1,6 @@
 {{define "content"}}
 <header class="page-head">
-  <a class="back-link" href="/reports">← 学习报告</a>
+  <a class="back-link" href="/reports">← 学习记录</a>
   <div class="detail-head">
     <div>
       <h1 class="page-title">{{.Date}} · {{.Weekday}}</h1>
@@ -10,7 +10,7 @@
       <details class="detail-menu" data-detail-menu>
         <summary class="btn detail-menu-trigger" aria-label="更多操作" aria-expanded="false">⋯</summary>
         <div class="card detail-menu-panel">
-          <a class="detail-menu-item" href="/records?date={{.Date}}">查看当天的回忆记录</a>
+          <a class="detail-menu-item" href="{{.RecordsURL}}">查看当天的回忆记录</a>
           {{if and .AgentEnabled (not .Live) (not .GoRecall)}}
           <form method="post" action="/reports/{{.Date}}/runs" class="detail-menu-form">
             {{template "csrf" .}}
@@ -40,7 +40,7 @@
   <div id="report-live-actions" class="report-live-actions">
     <button class="btn" type="button" data-report-stop{{if not .RunID}} hidden{{end}}>停止本次生成</button>
     <button class="btn btn-primary" type="button" data-report-retry hidden>重新生成</button>
-    <a class="btn btn-primary" id="report-live-go-recall" href="/recall" hidden>去回忆</a>
+    <a class="btn btn-primary" id="report-live-go-recall" href="/notebooks" hidden>去生词本</a>
   </div>
 </section>
 {{end}}
@@ -52,7 +52,7 @@
 </form>
 {{end}}
 {{if .GoRecall}}
-<p class="report-generate"><a class="btn btn-primary" href="/recall">去回忆</a></p>
+<p class="report-generate"><a class="btn btn-primary" href="/notebooks">去生词本</a></p>
 {{end}}
 {{if .HasReport}}
 {{if eq .ReportStatus "success"}}

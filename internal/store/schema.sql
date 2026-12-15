@@ -189,3 +189,73 @@ CREATE UNIQUE INDEX IF NOT EXISTS report_agent_runs_active
   ON report_agent_runs(user_id, report_date) WHERE status = 'running';
 CREATE INDEX IF NOT EXISTS report_agent_runs_user_date
   ON report_agent_runs(user_id, report_date, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS chat_sessions (
+  id         TEXT PRIMARY KEY,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title      TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chat_sessions_user_activity
+  ON chat_sessions(user_id, updated_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id          INTEGER PRIMARY KEY,
+  session_id  TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+  seq         INTEGER NOT NULL,
+  role        TEXT NOT NULL,
+  blocks_json TEXT NOT NULL DEFAULT '[]',
+  status      TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  UNIQUE (session_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS chat_runs (
+  id                INTEGER PRIMARY KEY,
+  run_id            TEXT NOT NULL UNIQUE,
+  session_id        TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+  user_id           INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  user_message_id   INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+  idempotency_key   TEXT NOT NULL,
+  auth_session_hash TEXT NOT NULL,
+  retry_of_run_id   TEXT NOT NULL DEFAULT '',
+  status            TEXT NOT NULL,
+  model             TEXT NOT NULL DEFAULT '',
+  error_code        TEXT NOT NULL DEFAULT '',
+  started_at        TEXT NOT NULL,
+  finished_at       TEXT,
+  UNIQUE (session_id, idempotency_key)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS chat_runs_active
+  ON chat_runs(session_id) WHERE status = 'running';
+CREATE INDEX IF NOT EXISTS chat_runs_session_started
+  ON chat_runs(session_id, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS chat_run_events (
+  run_id       TEXT NOT NULL REFERENCES chat_runs(run_id) ON DELETE CASCADE,
+  seq          INTEGER NOT NULL,
+  payload_json TEXT NOT NULL,
+  created_at   TEXT NOT NULL,
+  PRIMARY KEY (run_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS chat_proposals (
+  id                TEXT PRIMARY KEY,
+  user_id           INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  session_id        TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+  run_id            TEXT NOT NULL REFERENCES chat_runs(run_id) ON DELETE CASCADE,
+  auth_session_hash TEXT NOT NULL,
+  tool_name         TEXT NOT NULL,
+  args_json         TEXT NOT NULL,
+  args_digest       TEXT NOT NULL,
+  summary_json      TEXT NOT NULL,
+  status            TEXT NOT NULL,
+  idempotency_key   TEXT NOT NULL UNIQUE,
+  expires_at        TEXT NOT NULL,
+  result_json       TEXT NOT NULL DEFAULT '',
+  created_at        TEXT NOT NULL,
+  decided_at        TEXT
+);
+CREATE INDEX IF NOT EXISTS chat_proposals_run ON chat_proposals(run_id, created_at);
+CREATE INDEX IF NOT EXISTS chat_proposals_session ON chat_proposals(session_id);

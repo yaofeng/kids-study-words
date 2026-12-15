@@ -14,9 +14,11 @@ import (
 
 	"github.com/yaofeng/kids-study-words/internal/ai"
 	"github.com/yaofeng/kids-study-words/internal/auth"
+	"github.com/yaofeng/kids-study-words/internal/chat"
 	"github.com/yaofeng/kids-study-words/internal/mcpserver"
 	"github.com/yaofeng/kids-study-words/internal/recall"
 	"github.com/yaofeng/kids-study-words/internal/store"
+	"github.com/yaofeng/kids-study-words/internal/toolregistry"
 	assets "github.com/yaofeng/kids-study-words/web"
 )
 
@@ -45,6 +47,8 @@ type Options struct {
 	Version      string
 	CookieSecure bool
 	Now          func() time.Time
+	Tools        *toolregistry.Set
+	Chat         *chat.Service
 }
 
 // Server owns routing, rendering, and authentication state.
@@ -63,6 +67,7 @@ type Server struct {
 	assetVersion string
 	renderer     *renderer
 	mcp          http.Handler
+	chat         *chat.Service
 	handler      http.Handler
 
 	// heartbeatInterval is the stream heartbeat period; tests may shorten it.
@@ -107,14 +112,25 @@ func New(opts Options) (*Server, error) {
 		recall:            recall.NewManager(),
 		assetVersion:      staticVersion(staticFS),
 		heartbeatInterval: 15 * time.Second,
+		chat:              opts.Chat,
 	}
 	s.renderer = newRenderer(tmplFS, s.templateFuncs())
+	if s.chat != nil {
+		s.chat.AttachRecall(s.recall)
+	}
+	tools := opts.Tools
+	if tools == nil {
+		tools = toolregistry.New(toolregistry.Config{
+			Store: opts.Store, Dict: opts.Dict, Location: opts.Location, Now: opts.Now,
+		})
+	}
 	s.mcp = mcpserver.NewHandler(mcpserver.Config{
 		Store:    opts.Store,
 		Dict:     opts.Dict,
 		Location: opts.Location,
 		Version:  opts.Version,
 		Now:      opts.Now,
+		Tools:    tools,
 	})
 
 	mux := s.routes(staticFS)
@@ -136,7 +152,7 @@ func (s *Server) Handler() http.Handler { return s.handler }
 // invalidates browsers' cached HTML/CSS/JS together.
 func staticVersion(fsys fs.FS) string {
 	h := sha256.New()
-	for _, name := range []string{"app.css", "app.js", "htmx.min.js"} {
+	for _, name := range []string{"app.css", "app.js", "htmx.min.js", "chat.js"} {
 		b, err := fs.ReadFile(fsys, name)
 		if err != nil {
 			slog.Warn("fingerprint static asset", "file", name, "err", err)
@@ -194,7 +210,7 @@ func (s *Server) routes(staticFS fs.FS) http.Handler {
 	mux.HandleFunc("GET /lookup/examples", s.handleLookupExamples)
 	mux.HandleFunc("POST /words", s.handleAddWord)
 
-	mux.HandleFunc("GET /recall", s.handleRecallSelect)
+	mux.HandleFunc("GET /recall", s.handleRecallRedirect)
 	mux.HandleFunc("GET /recall/{id}/start", s.handleRecallStartPage)
 	mux.HandleFunc("POST /recall/{id}/start", s.handleRecallStartPost)
 	mux.HandleFunc("GET /recall/{id}", s.handleRecallPage)
@@ -208,6 +224,18 @@ func (s *Server) routes(staticFS fs.FS) http.Handler {
 	mux.HandleFunc("GET /recall/{id}/restart", s.handleRecallRestart)
 
 	mux.HandleFunc("GET /records", s.handleRecords)
+
+	mux.HandleFunc("GET /api/chat/sessions", s.handleChatSessions)
+	mux.HandleFunc("POST /api/chat/messages", s.handleChatSend)
+	mux.HandleFunc("GET /api/chat/sessions/{session_id}", s.handleChatSession)
+	mux.HandleFunc("GET /api/chat/sessions/{session_id}/messages", s.handleChatSessionMessages)
+	mux.HandleFunc("POST /api/chat/sessions/{session_id}/rename", s.handleChatSessionRename)
+	mux.HandleFunc("POST /api/chat/sessions/{session_id}/delete", s.handleChatSessionDelete)
+	mux.HandleFunc("POST /api/chat/sessions/{session_id}/runs/{run_id}/retry", s.handleChatRetry)
+	mux.HandleFunc("GET /api/chat/sessions/{session_id}/runs/{run_id}/events", s.handleChatEvents)
+	mux.HandleFunc("POST /api/chat/sessions/{session_id}/runs/{run_id}/cancel", s.handleChatCancel)
+	mux.HandleFunc("POST /api/chat/proposals/{proposal_id}/confirm", s.handleChatProposalConfirm)
+	mux.HandleFunc("POST /api/chat/proposals/{proposal_id}/cancel", s.handleChatProposalCancel)
 
 	mux.HandleFunc("GET /reports", s.handleReportsList)
 	mux.HandleFunc("GET /reports/{date}", s.handleReportDetail)
@@ -276,11 +304,12 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request, title, active 
 // baseData assembles the data every page template needs.
 func (s *Server) baseData(w http.ResponseWriter, r *http.Request) (Base, error) {
 	data := Base{
-		User:         currentUser(r),
-		CSRF:         csrfFrom(r),
-		Flash:        popFlash(w, r),
-		Version:      s.version,
-		AssetVersion: s.assetVersion,
+		User:          currentUser(r),
+		CSRF:          csrfFrom(r),
+		Flash:         popFlash(w, r),
+		Version:       s.version,
+		AssetVersion:  s.assetVersion,
+		ChatAIEnabled: s.chatAIEnabled(),
 	}
 	if data.User.ID == 0 {
 		return data, nil

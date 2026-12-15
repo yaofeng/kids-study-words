@@ -248,7 +248,7 @@ func TestReportRunStartUnchangedAndInsufficient(t *testing.T) {
 		t.Fatal(err)
 	}
 	if insufficient.Status != "insufficient" || insufficient.AnswerCount != 7 ||
-		insufficient.RequiredAnswers != 20 || insufficient.RecallURL != "/recall" {
+		insufficient.RequiredAnswers != 20 || insufficient.RecallURL != "/notebooks" {
 		t.Fatalf("insufficient=%+v", insufficient)
 	}
 	if !strings.Contains(insufficient.Message, "再练 13 次") {
@@ -267,7 +267,7 @@ func TestReportRunStartUnchangedAndInsufficient(t *testing.T) {
 	body := resp.Body.String()
 	if resp.Code != http.StatusOK ||
 		!strings.Contains(body, "今天回忆了 7 次，再练 13 次就能生成报告。") ||
-		!strings.Contains(body, `href="/recall"`) {
+		!strings.Contains(body, `href="/notebooks"`) || !strings.Contains(body, "去生词本") {
 		t.Fatalf("insufficient form code=%d body=%s", resp.Code, body)
 	}
 	if strings.Contains(body, "重新生成报告") {
@@ -613,7 +613,7 @@ func TestReportPageLiveInitialActionsHidden(t *testing.T) {
 	body := tc.get("/reports/today?run=run-actions").Body.String()
 	for _, want := range []string{
 		`data-report-retry hidden`,
-		`id="report-live-go-recall" href="/recall" hidden`,
+		`id="report-live-go-recall" href="/notebooks" hidden`,
 		`data-cancel-url="/reports/` + today + `/runs/run-actions/cancel"`,
 		`data-report-stop>停止本次生成</button>`,
 	} {
@@ -630,7 +630,7 @@ func TestReportPageLiveInitialActionsHidden(t *testing.T) {
 		`data-autostart="1"`,
 		`data-report-stop hidden`,
 		`data-report-retry hidden`,
-		`id="report-live-go-recall" href="/recall" hidden`,
+		`id="report-live-go-recall" href="/notebooks" hidden`,
 	} {
 		if !strings.Contains(autoBody, want) {
 			t.Fatalf("autostart page missing %q: %s", want, autoBody)

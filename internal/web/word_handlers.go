@@ -73,6 +73,8 @@ func (s *Server) renderNotebookDetail(w http.ResponseWriter, r *http.Request, nb
 	if !ok {
 		return
 	}
+	base.ChatContext = &ChatContextView{Kind: "notebook", ID: nb.ID, Label: "生词本「" + nb.Name + "」"}
+	base.ChatSuggestions = notebookChatSuggestions
 	words, err := s.store.ListWords(r.Context(), nb.ID, sortKey)
 	if err != nil {
 		s.fail(w, r, err)
@@ -148,6 +150,8 @@ func (s *Server) handleWordEditPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	base.ChatContext = &ChatContextView{Kind: "word", ID: word.ID, Label: "单词「" + word.Word + "」"}
+	base.ChatSuggestions = wordChatSuggestions
 	_ = s.renderer.page(w, http.StatusOK, "word_edit", wordEditData{
 		Base:     base,
 		Notebook: nb,

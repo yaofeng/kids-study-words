@@ -48,7 +48,7 @@ func testStore(t *testing.T) *store.Store {
 
 func TestBuildWebOptionsCarriesReportAgent(t *testing.T) {
 	agent := noopReportAgent{}
-	opts := buildWebOptions(config.Config{Location: time.UTC}, nil, nil, "test", nil, agent, nil)
+	opts := buildWebOptions(config.Config{Location: time.UTC}, nil, nil, "test", nil, agent, nil, nil, nil)
 	if opts.ReportAgent == nil {
 		t.Fatal("web.Options must receive the report agent so the run API works")
 	}
@@ -59,7 +59,7 @@ func TestBuildWebOptionsCarriesReportAgent(t *testing.T) {
 
 func TestBuildWebOptionsCarriesRoundSummary(t *testing.T) {
 	runner := noopRoundSummary{}
-	opts := buildWebOptions(config.Config{Location: time.UTC}, nil, nil, "test", nil, nil, runner)
+	opts := buildWebOptions(config.Config{Location: time.UTC}, nil, nil, "test", nil, nil, runner, nil, nil)
 	if opts.RoundSummary == nil {
 		t.Fatal("web.Options must receive the round summary runner so the summary page can use AI")
 	}

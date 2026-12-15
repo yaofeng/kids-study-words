@@ -87,6 +87,7 @@ func (s *Server) handleLookupPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	base.ChatSuggestions = lookupChatSuggestions
 	data := lookupData{Base: base, Mode: mode, Query: q}
 	if q != "" {
 		results, err := s.searchDict(r.Context(), mode, q)

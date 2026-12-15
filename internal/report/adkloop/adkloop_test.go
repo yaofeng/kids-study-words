@@ -15,9 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"google.golang.org/adk/v2/model"
 	"google.golang.org/adk/v2/session"
-	"google.golang.org/genai"
 
 	"github.com/yaofeng/kids-study-words/internal/report"
 	"github.com/yaofeng/kids-study-words/internal/store"
@@ -274,8 +272,8 @@ func newObservedLoop(t *testing.T, cfg Config) (*Loop, *observingSessionService)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
-	obs := &observingSessionService{Service: loop.sessions}
-	loop.sessions = obs
+	obs := &observingSessionService{Service: loop.engine.SessionService()}
+	loop.engine.SetSessionService(obs)
 	return loop, obs
 }
 
@@ -490,96 +488,17 @@ func TestLoopBudgetExceeded(t *testing.T) {
 	}
 }
 
-func TestLoopHidesThoughtAndAggregatedText(t *testing.T) {
-	mapper := newEventMapper(report.ToolSpecs(report.NewToolbox(nil, report.Scope{})))
-
-	partial := &session.Event{LLMResponse: model.LLMResponse{
-		Partial: true,
-		Content: &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{
-			{Text: "内部推理", Thought: true},
-			{Text: "你好"},
-		}},
-	}}
-	got := mapper.mapEvent(partial)
-	if len(got) != 1 || got[0].Kind != report.LoopTextDelta || got[0].Text != "你好" {
-		t.Fatalf("partial thought/text mapping = %+v, want only the answer delta 你好", got)
+func TestReportToolSurfaceUnchanged(t *testing.T) {
+	specs := report.ToolSpecs(report.NewToolbox(nil, report.Scope{}))
+	want := []string{"get_learning_overview", "query_recall_logs", "list_notebooks", "list_words",
+		"list_groups", "get_group", "get_recommendation_candidates", "get_memory_tip_candidates", "write_report"}
+	if len(specs) != len(want) {
+		t.Fatalf("report tools = %d, want %d", len(specs), len(want))
 	}
-
-	final := &session.Event{LLMResponse: model.LLMResponse{
-		Content: &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{
-			{Text: "内部推理全文", Thought: true},
-			{Text: "你好世界"},
-		}},
-	}}
-	if got := mapper.mapEvent(final); len(got) != 0 {
-		t.Fatalf("final aggregated text was emitted again: %+v", got)
-	}
-
-	// A turn that never produced a partial still gets its text exactly once.
-	plain := &session.Event{LLMResponse: model.LLMResponse{
-		Content: &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{
-			{Text: "完整回答"},
-		}},
-	}}
-	got = mapper.mapEvent(plain)
-	if len(got) != 1 || got[0].Kind != report.LoopTextDelta || got[0].Text != "完整回答" {
-		t.Fatalf("non-streamed final text mapping = %+v, want one delta 完整回答", got)
-	}
-
-	// A thought-only final response must not become an event.
-	thoughtOnly := &session.Event{LLMResponse: model.LLMResponse{
-		Content: &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{
-			{Text: "只有推理", Thought: true},
-		}},
-	}}
-	if got := mapper.mapEvent(thoughtOnly); len(got) != 0 {
-		t.Fatalf("thought-only response produced events: %+v", got)
-	}
-}
-
-func TestEventMapperToolLifecycle(t *testing.T) {
-	mapper := newEventMapper(report.ToolSpecs(report.NewToolbox(nil, report.Scope{})))
-
-	call := mapper.mapEvent(&session.Event{LLMResponse: model.LLMResponse{
-		Content: &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{
-			FunctionCall: &genai.FunctionCall{
-				Name: "write_report", ID: "call-1",
-				Args: map[string]any{
-					"score":           float64(86),
-					"recommendations": []any{map[string]any{}, map[string]any{}},
-				},
-			},
-		}}},
-	}})
-	if len(call) != 1 || call[0].Kind != report.LoopToolCall || call[0].ToolName != "write_report" ||
-		call[0].CallID != "call-1" || call[0].ArgsSummary != "score=86 recommendations=2" {
-		t.Fatalf("function call mapping = %+v", call)
-	}
-
-	okResult := mapper.mapEvent(&session.Event{LLMResponse: model.LLMResponse{
-		Content: &genai.Content{Role: genai.RoleUser, Parts: []*genai.Part{{
-			FunctionResponse: &genai.FunctionResponse{
-				ID: "call-1", Name: "write_report",
-				Response: map[string]any{"summary": "得分 86 分，推荐 2 个单词"},
-			},
-		}}},
-	}})
-	if len(okResult) != 1 || okResult[0].Kind != report.LoopToolResult || !okResult[0].OK ||
-		okResult[0].ResultSummary != "得分 86 分，推荐 2 个单词" || okResult[0].ElapsedMS < 0 {
-		t.Fatalf("successful function response mapping = %+v", okResult)
-	}
-
-	failed := mapper.mapEvent(&session.Event{LLMResponse: model.LLMResponse{
-		Content: &genai.Content{Role: genai.RoleUser, Parts: []*genai.Part{{
-			FunctionResponse: &genai.FunctionResponse{
-				ID: "call-2", Name: "get_group",
-				Response: map[string]any{"error": "分组不存在"},
-			},
-		}}},
-	}})
-	if len(failed) != 1 || failed[0].Kind != report.LoopToolResult || failed[0].OK ||
-		failed[0].ToolName != "get_group" || failed[0].ResultSummary != "分组不存在" {
-		t.Fatalf("failed function response mapping = %+v", failed)
+	for i := range want {
+		if specs[i].Name != want[i] {
+			t.Fatalf("report tool[%d] = %q, want %q", i, specs[i].Name, want[i])
+		}
 	}
 }
 

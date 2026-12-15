@@ -170,12 +170,40 @@ func TestRecallEmptyNotebook(t *testing.T) {
 	}
 }
 
-func TestRecallSelectPage(t *testing.T) {
+func TestRecallSelectRedirectsToNotebooks(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	resp := tc.get("/recall")
+	if resp.Code != http.StatusSeeOther || resp.Header().Get("Location") != "/notebooks" {
+		t.Fatalf("code=%d location=%q", resp.Code, resp.Header().Get("Location"))
+	}
+}
+
+func TestNavHasFourOrderedItems(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	body := tc.get("/lookup").Body.String()
+	order := []string{`href="/lookup"`, `href="/notebooks"`, `href="/reports"`, `href="/settings"`}
+	last := -1
+	for _, href := range order {
+		i := strings.Index(body, href)
+		if i < 0 || i <= last {
+			t.Fatalf("nav order broken at %s", href)
+		}
+		last = i
+	}
+	if got := strings.Count(body, `class="nav-link`); got != 4 {
+		t.Fatalf("nav links=%d", got)
+	}
+	if strings.Contains(body, `href="/recall"`) || strings.Contains(body, `href="/records"`) {
+		t.Fatalf("removed nav item still linked")
+	}
+}
+
+func TestRecallPagesDoNotHighlightRemovedNav(t *testing.T) {
 	tc := newAuthedTestClient(t)
 	tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
-	body := tc.get("/recall").Body.String()
-	if !strings.Contains(body, "默认生词本") || !strings.Contains(body, "开始回忆") {
-		t.Fatalf("body=%s", body)
+	body := tc.get(fmt.Sprintf("/recall/%d", tc.notebook.ID)).Body.String()
+	if !strings.Contains(body, `data-active="notebooks"`) {
+		t.Fatalf("recall page should mark notebooks nav active: %s", body)
 	}
 }
 
@@ -457,5 +485,47 @@ func TestRecallSummaryRestartCarriesGoalAndMode(t *testing.T) {
 	// 「第 0 / 60 词」同时证明 goal=60 与模式二（显示词义按钮）都沿用成功。
 	if !strings.Contains(card, "显示词义") || !strings.Contains(card, "第 0 / 60 词") {
 		t.Fatalf("card=%s", card)
+	}
+}
+
+func TestRecallRevealMarksServerPhase(t *testing.T) {
+	tc := newChatTestClient(t, newScriptedAgent(""))
+	w, err := tc.store.AddWord(context.Background(), tc.notebook.ID, store.Word{Word: "apple", Translation: "n. 苹果"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tc.postForm(fmt.Sprintf("/recall/%d/start", tc.notebook.ID), url.Values{"scope": {"all"}, "mode": {"2"}, "csrf_token": {tc.csrf}})
+	tc.get(fmt.Sprintf("/recall/%d", tc.notebook.ID))
+	if snap := tc.srv.recall.Snapshot(tc.user.ID); snap.Revealed || snap.LastWordID != w.ID {
+		t.Fatalf("new card must start unrevealed: %+v", snap)
+	}
+	reveal := tc.postForm(fmt.Sprintf("/recall/%d/reveal", tc.notebook.ID), url.Values{
+		"word_id": {fmt.Sprint(w.ID)}, "csrf_token": {tc.csrf},
+	})
+	if reveal.Code != http.StatusOK || !tc.srv.recall.Snapshot(tc.user.ID).Revealed {
+		t.Fatalf("reveal must mark the server phase: code=%d body=%s", reveal.Code, reveal.Body)
+	}
+	tc.postForm(fmt.Sprintf("/recall/%d/next", tc.notebook.ID), url.Values{"csrf_token": {tc.csrf}})
+	if tc.srv.recall.Snapshot(tc.user.ID).Revealed {
+		t.Fatal("next card must hide again")
+	}
+}
+
+func TestRecallInvalidAnswerDoesNotRevealPhase(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	apple := tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
+	tc.postForm(fmt.Sprintf("/recall/%d/start", tc.notebook.ID), url.Values{"scope": {"all"}, "mode": {"1"}})
+	tc.get(fmt.Sprintf("/recall/%d", tc.notebook.ID))
+	if snap := tc.srv.recall.Snapshot(tc.user.ID); snap.LastWordID != apple.ID || snap.Revealed {
+		t.Fatalf("initial snapshot = %+v", snap)
+	}
+	resp := tc.postForm(fmt.Sprintf("/recall/%d/answer", tc.notebook.ID), url.Values{
+		"word_id": {"999999"}, "known": {"1"},
+	})
+	if resp.Code == http.StatusOK {
+		t.Fatalf("invalid answer unexpectedly succeeded: %s", resp.Body)
+	}
+	if snap := tc.srv.recall.Snapshot(tc.user.ID); snap.Revealed {
+		t.Fatalf("failed answer must not reveal the card: %+v", snap)
 	}
 }

@@ -30,6 +30,9 @@ type Base struct {
 	Error           string
 	Version         string
 	AssetVersion    string
+	ChatAIEnabled   bool
+	ChatSuggestions []string
+	ChatContext     *ChatContextView
 }
 
 // StarState is one of the five star positions.
