@@ -118,3 +118,20 @@ func TestLoadRejectsBadCookieSecure(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
+
+func TestChatAgentDefaultsAndValidation(t *testing.T) {
+	cfg, err := Load(func(string) string { return "" })
+	if err != nil || cfg.ChatAgentMaxLLMCalls != 32 || cfg.ChatAgentTimeout != 10*time.Minute {
+		t.Fatalf("cfg=%+v err=%v", cfg, err)
+	}
+	for _, env := range []map[string]string{
+		{"CHAT_AGENT_MAX_LLM_CALLS": "0"},
+		{"CHAT_AGENT_MAX_LLM_CALLS": "abc"},
+		{"CHAT_AGENT_TIMEOUT": "-1s"},
+		{"CHAT_AGENT_TIMEOUT": "soon"},
+	} {
+		if _, err := Load(func(k string) string { return env[k] }); err == nil {
+			t.Fatalf("expected error for %v", env)
+		}
+	}
+}
