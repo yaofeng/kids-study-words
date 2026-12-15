@@ -194,7 +194,7 @@ func (s *Server) routes(staticFS fs.FS) http.Handler {
 	mux.HandleFunc("GET /lookup/examples", s.handleLookupExamples)
 	mux.HandleFunc("POST /words", s.handleAddWord)
 
-	mux.HandleFunc("GET /recall", s.handleRecallSelect)
+	mux.HandleFunc("GET /recall", s.handleRecallRedirect)
 	mux.HandleFunc("GET /recall/{id}/start", s.handleRecallStartPage)
 	mux.HandleFunc("POST /recall/{id}/start", s.handleRecallStartPost)
 	mux.HandleFunc("GET /recall/{id}", s.handleRecallPage)

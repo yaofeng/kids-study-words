@@ -951,8 +951,8 @@
     --droplet-i: 0;
     position: absolute;
     top: 9px;
-    left: calc(10px + var(--droplet-i) * (100% - 12px) / 6);
-    width: calc((100% - 12px) / 6 - 8px);
+    left: calc(10px + var(--droplet-i) * (100% - 12px) / 4);
+    width: calc((100% - 12px) / 4 - 8px);
     height: 50px;
     border-radius: 28px;
     background: radial-gradient(130% 105% at 30% 15%, rgba(255,255,255,.92), rgba(255,255,255,.30) 46%, rgba(148,200,255,.22) 100%);
@@ -998,10 +998,8 @@
 
   .app-nav[data-active="lookup"] .nav-droplet { --droplet-i: 0; }
   .app-nav[data-active="notebooks"] .nav-droplet { --droplet-i: 1; }
-  .app-nav[data-active="recall"] .nav-droplet { --droplet-i: 2; }
-  .app-nav[data-active="records"] .nav-droplet { --droplet-i: 3; }
-  .app-nav[data-active="reports"] .nav-droplet { --droplet-i: 4; }
-  .app-nav[data-active="settings"] .nav-droplet { --droplet-i: 5; }
+  .app-nav[data-active="reports"] .nav-droplet { --droplet-i: 2; }
+  .app-nav[data-active="settings"] .nav-droplet { --droplet-i: 3; }
 
   .icon {
     display: block;

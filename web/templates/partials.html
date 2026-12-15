@@ -58,14 +58,8 @@
   <a href="/notebooks" class="nav-link{{if eq .Active "notebooks"}} is-active{{end}}">
     <span class="nav-icon" aria-hidden="true">{{template "icon_book"}}</span><span class="nav-label">生词本</span>
   </a>
-  <a href="/recall" class="nav-link{{if eq .Active "recall"}} is-active{{end}}">
-    <span class="nav-icon" aria-hidden="true">{{template "icon_cards"}}</span><span class="nav-label">回忆</span>
-  </a>
-  <a href="/records" class="nav-link{{if eq .Active "records"}} is-active{{end}}">
-    <span class="nav-icon" aria-hidden="true">{{template "icon_calendar"}}</span><span class="nav-label">记录</span>
-  </a>
   <a href="/reports" class="nav-link{{if eq .Active "reports"}} is-active{{end}}">
-    <span class="nav-icon" aria-hidden="true">{{template "icon_report"}}</span><span class="nav-label">报告</span>
+    <span class="nav-icon" aria-hidden="true">{{template "icon_report"}}</span><span class="nav-label">记录</span>
   </a>
   <a href="/settings" class="nav-link{{if eq .Active "settings"}} is-active{{end}}">
     <span class="nav-icon" aria-hidden="true">{{template "icon_settings"}}</span><span class="nav-label">设置</span>
@@ -344,7 +338,7 @@
 </section>
 {{end}}
 {{else}}
-<p class="card empty-state">还没有回忆记录，去<a class="link" href="/recall">回忆单词</a>开始吧。</p>
+<p class="card empty-state">还没有回忆记录，去<a class="link" href="/notebooks">生词本</a>开始回忆吧。</p>
 {{end}}
 {{end}}
 

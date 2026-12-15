@@ -542,7 +542,7 @@ func (s *Server) handleReportRunStart(w http.ResponseWriter, r *http.Request) {
 				"answer_count":     result.AnswerCount,
 				"required_answers": result.RequiredAnswers,
 				"message":          insufficientMessage(result),
-				"recall_url":       "/recall",
+				"recall_url":       "/notebooks",
 			})
 		default:
 			writeReportJSON(w, http.StatusAccepted, map[string]any{

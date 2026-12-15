@@ -6,6 +6,15 @@ import (
 	"testing"
 )
 
+func readInputCSS(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile("static/input.css")
+	if err != nil {
+		t.Fatalf("read input.css: %v", err)
+	}
+	return string(data)
+}
+
 func ruleBlock(css, selector string) string {
 	marker := selector + " {"
 	start := strings.Index(css, marker)
@@ -78,11 +87,14 @@ func TestIconsAreInlineSVG(t *testing.T) {
 		}
 	}
 
-	if got := strings.Count(string(partials), `class="nav-icon"`); got != 6 {
-		t.Errorf("nav should use 6 inline SVG icons, got %d", got)
+	if got := strings.Count(string(partials), `class="nav-icon"`); got != 4 {
+		t.Errorf("nav should use 4 inline SVG icons, got %d", got)
 	}
 	if !strings.Contains(string(partials), `href="/reports"`) {
 		t.Error("nav should link to /reports")
+	}
+	if strings.Contains(string(partials), `href="/recall"`) || strings.Contains(string(partials), `href="/records"`) {
+		t.Error("nav must not link to /recall or /records")
 	}
 	if !strings.Contains(string(notebooks), `{{template "icon_settings"}}`) {
 		t.Error("the notebook settings button should use the inline SVG icon")
@@ -97,11 +109,22 @@ func TestNavReportSlot(t *testing.T) {
 	css := string(data)
 	for _, want := range []string{
 		`[data-active="reports"]`,
-		"/ 6",
+		"/ 4",
 	} {
 		if !strings.Contains(css, want) {
 			t.Errorf("input.css is missing %q", want)
 		}
+	}
+	for _, forbidden := range []string{`[data-active="recall"]`, `[data-active="records"]`} {
+		if strings.Contains(css, forbidden) {
+			t.Errorf("input.css still contains %q", forbidden)
+		}
+	}
+	if !strings.Contains(ruleBlock(css, `.app-nav[data-active="reports"] .nav-droplet`), "--droplet-i: 2") {
+		t.Error("reports must sit at nav slot 2")
+	}
+	if !strings.Contains(ruleBlock(css, `.app-nav[data-active="settings"] .nav-droplet`), "--droplet-i: 3") {
+		t.Error("settings must sit at nav slot 3")
 	}
 }
 

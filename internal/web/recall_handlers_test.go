@@ -170,12 +170,40 @@ func TestRecallEmptyNotebook(t *testing.T) {
 	}
 }
 
-func TestRecallSelectPage(t *testing.T) {
+func TestRecallSelectRedirectsToNotebooks(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	resp := tc.get("/recall")
+	if resp.Code != http.StatusSeeOther || resp.Header().Get("Location") != "/notebooks" {
+		t.Fatalf("code=%d location=%q", resp.Code, resp.Header().Get("Location"))
+	}
+}
+
+func TestNavHasFourOrderedItems(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	body := tc.get("/lookup").Body.String()
+	order := []string{`href="/lookup"`, `href="/notebooks"`, `href="/reports"`, `href="/settings"`}
+	last := -1
+	for _, href := range order {
+		i := strings.Index(body, href)
+		if i < 0 || i <= last {
+			t.Fatalf("nav order broken at %s", href)
+		}
+		last = i
+	}
+	if got := strings.Count(body, `class="nav-link`); got != 4 {
+		t.Fatalf("nav links=%d", got)
+	}
+	if strings.Contains(body, `href="/recall"`) || strings.Contains(body, `href="/records"`) {
+		t.Fatalf("removed nav item still linked")
+	}
+}
+
+func TestRecallPagesDoNotHighlightRemovedNav(t *testing.T) {
 	tc := newAuthedTestClient(t)
 	tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
-	body := tc.get("/recall").Body.String()
-	if !strings.Contains(body, "默认生词本") || !strings.Contains(body, "开始回忆") {
-		t.Fatalf("body=%s", body)
+	body := tc.get(fmt.Sprintf("/recall/%d", tc.notebook.ID)).Body.String()
+	if !strings.Contains(body, `data-active="notebooks"`) {
+		t.Fatalf("recall page should mark notebooks nav active: %s", body)
 	}
 }
 

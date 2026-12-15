@@ -40,7 +40,7 @@
   <div id="report-live-actions" class="report-live-actions">
     <button class="btn" type="button" data-report-stop{{if not .RunID}} hidden{{end}}>停止本次生成</button>
     <button class="btn btn-primary" type="button" data-report-retry hidden>重新生成</button>
-    <a class="btn btn-primary" id="report-live-go-recall" href="/recall" hidden>去回忆</a>
+    <a class="btn btn-primary" id="report-live-go-recall" href="/notebooks" hidden>去生词本</a>
   </div>
 </section>
 {{end}}
@@ -52,7 +52,7 @@
 </form>
 {{end}}
 {{if .GoRecall}}
-<p class="report-generate"><a class="btn btn-primary" href="/recall">去回忆</a></p>
+<p class="report-generate"><a class="btn btn-primary" href="/notebooks">去生词本</a></p>
 {{end}}
 {{if .HasReport}}
 {{if eq .ReportStatus "success"}}

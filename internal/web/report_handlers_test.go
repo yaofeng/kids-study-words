@@ -382,7 +382,7 @@ func TestReportDetailMoreMenuHidesRegenerateWhileLive(t *testing.T) {
 func TestNavHasReportTab(t *testing.T) {
 	tc := newAuthedTestClient(t)
 	body := tc.get("/lookup").Body.String()
-	if !strings.Contains(body, `href="/reports"`) || !strings.Contains(body, "报告") {
+	if !strings.Contains(body, `href="/reports"`) || !strings.Contains(body, "记录") {
 		t.Fatalf("nav missing reports tab: %s", body)
 	}
 }
