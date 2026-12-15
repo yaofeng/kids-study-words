@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -15,7 +14,6 @@ import (
 type recordsData struct {
 	Base
 	Groups  []DayGroup
-	Filter  string
 	Date    string
 	RunID   string
 	BackURL string
@@ -32,17 +30,6 @@ func (s *Server) handleRecords(w http.ResponseWriter, r *http.Request) {
 	if err != nil || day.Format("2006-01-02") != date {
 		http.Redirect(w, r, "/reports", http.StatusSeeOther)
 		return
-	}
-
-	filter := ""
-	var notebookID *int64
-	if raw := r.URL.Query().Get("notebook"); raw != "" {
-		if id, ok := parseID(raw); ok {
-			if nb, err := s.store.NotebookByID(r.Context(), userID, id); err == nil {
-				notebookID = &nb.ID
-				filter = strconv.FormatInt(nb.ID, 10)
-			}
-		}
 	}
 
 	runID := strings.TrimSpace(r.URL.Query().Get("run"))
@@ -62,7 +49,7 @@ func (s *Server) handleRecords(w http.ResponseWriter, r *http.Request) {
 	from := day
 	to := day.AddDate(0, 0, 1).Add(-time.Nanosecond)
 	logs, _, err := s.store.QueryRecallLogs(r.Context(), userID, store.RecallLogFilter{
-		From: &from, To: &to, NotebookID: notebookID, Limit: recordsDateLimit,
+		From: &from, To: &to, Limit: recordsDateLimit,
 	})
 	if err != nil {
 		s.fail(w, r, err)
@@ -75,7 +62,6 @@ func (s *Server) handleRecords(w http.ResponseWriter, r *http.Request) {
 	}
 	data := recordsData{
 		Groups:  GroupLogs(logs, s.loc),
-		Filter:  filter,
 		Date:    date,
 		RunID:   runID,
 		BackURL: backURL,

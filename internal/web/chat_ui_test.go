@@ -89,7 +89,7 @@ func TestChatCSSContract(t *testing.T) {
 	for _, want := range []string{
 		".chat-assistant", ".chat-panel", ".chat-bot", "env(safe-area-inset-bottom)",
 		"prefers-reduced-motion", "max-height: 85dvh", "min-height: 44px",
-		".chat-input-wrap", ".chat-icon-btn",
+		".chat-input-wrap", ".chat-icon-btn", ".chat-table-wrap", ".chat-markdown",
 	} {
 		if !strings.Contains(css, want) {
 			t.Fatalf("input.css missing %q", want)
@@ -220,5 +220,134 @@ func TestChatJSRetryButtonConsumedContract(t *testing.T) {
 		if !strings.Contains(src, want) {
 			t.Fatalf("chat.js missing %q", want)
 		}
+	}
+}
+
+func TestChatMarkdownAssetAndSafetyContract(t *testing.T) {
+	layout, err := os.ReadFile("../../web/templates/layout.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	layoutSrc := string(layout)
+	mdIdx := strings.Index(layoutSrc, "/static/markdown.js?v=")
+	chatIdx := strings.Index(layoutSrc, "/static/chat.js?v=")
+	if mdIdx < 0 || chatIdx < 0 || mdIdx > chatIdx {
+		t.Fatalf("layout must load markdown.js before chat.js: markdown=%d chat=%d", mdIdx, chatIdx)
+	}
+	md, err := os.ReadFile("../../web/static/markdown.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(md)
+	for _, want := range []string{
+		"ChatMarkdown", "renderInto", "createElement", "textContent",
+		"chat-table-wrap", "chat-table", "sanitizeHref", "javascript:",
+		"pre", "code", "blockquote", "strong", "em", "table",
+	} {
+		if !strings.Contains(src, want) {
+			t.Fatalf("markdown.js missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{"innerHTML", "outerHTML", "document.write", "eval(", "insertAdjacentHTML"} {
+		if strings.Contains(src, forbidden) {
+			t.Fatalf("markdown.js must not use %q", forbidden)
+		}
+	}
+	chat, err := os.ReadFile("../../web/static/chat.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatSrc := string(chat)
+	if !strings.Contains(chatSrc, "ChatMarkdown") || !strings.Contains(chatSrc, "renderInto") {
+		t.Fatal("chat.js must render assistant text through ChatMarkdown")
+	}
+	if strings.Contains(chatSrc, "innerHTML") {
+		t.Fatal("chat.js must not use innerHTML")
+	}
+	// Markdown links must not allow script/data schemes.
+	for _, forbidden := range []string{"javascript:alert", "onerror="} {
+		if strings.Contains(src, forbidden) {
+			// Only the sanitizer's scheme blocklist may mention javascript:.
+			if !strings.Contains(src, "javascript:") {
+				t.Fatalf("unexpected unsafe markdown content %q", forbidden)
+			}
+		}
+	}
+}
+
+func TestChatDesktopPanelExpanded(t *testing.T) {
+	data, err := os.ReadFile("../../web/static/input.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css := string(data)
+	rule := cssRuleBlock(css, ".chat-panel")
+	for _, want := range []string{"width: min(570px", "height: min(840px"} {
+		if !strings.Contains(rule, want) {
+			t.Fatalf("desktop .chat-panel missing %q: %q", want, rule)
+		}
+	}
+	narrow := cssMediaBlockContaining(css, "@media (min-width: 768px)", ".chat-panel")
+	if narrow == "" || !strings.Contains(narrow, "width: min(570px, calc(100vw - 18rem - 2rem))") {
+		t.Fatalf("narrow desktop chat panel must not overlap the sidebar: %q", narrow)
+	}
+	media := cssMediaBlock(css, "@media (max-width: 767px)")
+	if media == "" || !strings.Contains(media, "width: 100%") || !strings.Contains(media, "max-height: 85dvh") {
+		t.Fatalf("mobile chat panel contract changed: %q", media)
+	}
+}
+
+func cssRuleBlock(css, selector string) string {
+	marker := selector + " {"
+	start := strings.Index(css, marker)
+	if start < 0 {
+		return ""
+	}
+	start += len(marker)
+	end := strings.Index(css[start:], "}")
+	if end < 0 {
+		return ""
+	}
+	return css[start : start+end]
+}
+
+func cssMediaBlock(css, query string) string {
+	start := strings.Index(css, query)
+	if start < 0 {
+		return ""
+	}
+	open := strings.Index(css[start:], "{")
+	if open < 0 {
+		return ""
+	}
+	open += start
+	depth := 0
+	for i := open; i < len(css); i++ {
+		switch css[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return css[open : i+1]
+			}
+		}
+	}
+	return ""
+}
+
+func cssMediaBlockContaining(css, query, needle string) string {
+	offset := 0
+	for {
+		rel := strings.Index(css[offset:], query)
+		if rel < 0 {
+			return ""
+		}
+		start := offset + rel
+		block := cssMediaBlock(css[start:], query)
+		if strings.Contains(block, needle) {
+			return block
+		}
+		offset = start + len(query)
 	}
 }

@@ -45,7 +45,7 @@
     context: null,
     proposals: {},
     lastAssistantEl: null,
-    lastAssistantText: null
+    lastAssistantRaw: ""
   };
 
   clearOtherUsers(state.user);
@@ -170,26 +170,30 @@
 
   function resetAssistantBubble() {
     state.lastAssistantEl = null;
-    state.lastAssistantText = null;
+    state.lastAssistantRaw = "";
   }
 
   function ensureAssistantBubble(target) {
     var scope = target || messagesEl;
-    if (state.lastAssistantEl) return state.lastAssistantText;
+    if (state.lastAssistantEl) return state.lastAssistantEl;
     var bubble = document.createElement("div");
-    bubble.className = "chat-message assistant";
-    var textNode = document.createTextNode("");
-    bubble.appendChild(textNode);
+    bubble.className = "chat-message assistant chat-markdown";
     scope.appendChild(bubble);
     if (scope === messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
     state.lastAssistantEl = bubble;
-    state.lastAssistantText = textNode;
-    return textNode;
+    state.lastAssistantRaw = "";
+    return bubble;
   }
 
   function appendAssistantText(text, target) {
-    var node = ensureAssistantBubble(target);
-    node.textContent = node.textContent + text;
+    if (!text) return;
+    var bubble = ensureAssistantBubble(target);
+    state.lastAssistantRaw += text;
+    if (window.ChatMarkdown && typeof window.ChatMarkdown.renderInto === "function") {
+      window.ChatMarkdown.renderInto(bubble, state.lastAssistantRaw);
+    } else {
+      bubble.textContent = state.lastAssistantRaw;
+    }
     if (!target || target === messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
   }
 

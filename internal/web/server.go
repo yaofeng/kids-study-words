@@ -152,7 +152,7 @@ func (s *Server) Handler() http.Handler { return s.handler }
 // invalidates browsers' cached HTML/CSS/JS together.
 func staticVersion(fsys fs.FS) string {
 	h := sha256.New()
-	for _, name := range []string{"app.css", "app.js", "htmx.min.js", "chat.js"} {
+	for _, name := range []string{"app.css", "app.js", "htmx.min.js", "markdown.js", "chat.js"} {
 		b, err := fs.ReadFile(fsys, name)
 		if err != nil {
 			slog.Warn("fingerprint static asset", "file", name, "err", err)
