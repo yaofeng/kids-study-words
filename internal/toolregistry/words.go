@@ -159,6 +159,36 @@ func wordTools(cfg Config) []Tool {
 				}
 				return AddWordOutput{Word: wordInfo(w, nil)}, nil
 			},
+			Preview: func(ctx context.Context, userID int64, in AddWordInput) (Preview, error) {
+				nb, err := loadNotebook(ctx, cfg, userID, in.NotebookID)
+				if err != nil {
+					return Preview{}, err
+				}
+				word := strings.TrimSpace(in.Word)
+				if n := utf8.RuneCountInString(word); n < 1 || n > 100 {
+					return Preview{}, fmt.Errorf("单词需要 1 到 100 个字符")
+				}
+				if cfg.Dict == nil {
+					return Preview{}, fmt.Errorf("词典未加载。")
+				}
+				entry, err := cfg.Dict.Lookup(ctx, word)
+				if errors.Is(err, dict.ErrNotFound) {
+					return Preview{}, fmt.Errorf("词典里没有「%s」", word)
+				}
+				if err != nil {
+					return Preview{}, toolError("add_word preview: dictionary lookup", err)
+				}
+				if _, err := cfg.Store.WordByText(ctx, nb.ID, entry.Word); err == nil {
+					return Preview{}, fmt.Errorf("「%s」已在这个生词本里", entry.Word)
+				} else if !errors.Is(err, store.ErrNotFound) {
+					return Preview{}, toolError("add_word preview: word by text", err)
+				}
+				return Preview{
+					Subject: fmt.Sprintf("生词本「%s」", nb.Name),
+					Change:  fmt.Sprintf("加入单词「%s」", entry.Word),
+					Impact:  1,
+				}, nil
+			},
 		}),
 		newTypedTool(typedSpec[RemoveWordInput, RemoveWordOutput]{
 			Name:          "remove_word",
@@ -198,6 +228,25 @@ func wordTools(cfg Config) []Tool {
 					return RemoveWordOutput{}, toolError("remove_word: delete word", err)
 				}
 				return out, nil
+			},
+			Preview: func(ctx context.Context, userID int64, in RemoveWordInput) (Preview, error) {
+				nb, err := loadNotebook(ctx, cfg, userID, in.NotebookID)
+				if err != nil {
+					return Preview{}, err
+				}
+				word := strings.TrimSpace(in.Word)
+				w, err := cfg.Store.WordByText(ctx, nb.ID, word)
+				if errors.Is(err, store.ErrNotFound) {
+					return Preview{}, fmt.Errorf("生词本里没有「%s」", word)
+				}
+				if err != nil {
+					return Preview{}, toolError("remove_word preview: word by text", err)
+				}
+				return Preview{
+					Subject: fmt.Sprintf("生词本「%s」", nb.Name),
+					Change:  fmt.Sprintf("移除单词「%s」", w.Word),
+					Impact:  1,
+				}, nil
 			},
 		}),
 	}

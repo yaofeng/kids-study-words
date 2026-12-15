@@ -267,6 +267,33 @@ func groupTools(cfg Config) []Tool {
 				}
 				return CreateGroupOutput{Group: groupInfo(g)}, nil
 			},
+			Preview: func(ctx context.Context, userID int64, in CreateGroupInput) (Preview, error) {
+				nb, err := loadNotebook(ctx, cfg, userID, in.NotebookID)
+				if err != nil {
+					return Preview{}, err
+				}
+				name, err := validGroupName(in.Name)
+				if err != nil {
+					return Preview{}, err
+				}
+				if strings.EqualFold(name, store.RecommendedGroupName) {
+					return Preview{}, fmt.Errorf("%s", reservedGroupNameMsg)
+				}
+				groups, err := cfg.Store.ListWordGroups(ctx, nb.ID)
+				if err != nil {
+					return Preview{}, toolError("create_group preview: list groups", err)
+				}
+				for _, other := range groups {
+					if strings.EqualFold(other.Name, name) {
+						return Preview{}, fmt.Errorf("已经有同名的分组了")
+					}
+				}
+				return Preview{
+					Subject: fmt.Sprintf("生词本「%s」", nb.Name),
+					Change:  fmt.Sprintf("新建分组「%s」", name),
+					Impact:  1,
+				}, nil
+			},
 		}),
 		newTypedTool(typedSpec[RenameGroupInput, RenameGroupOutput]{
 			Name:          "rename_group",
@@ -298,6 +325,36 @@ func groupTools(cfg Config) []Tool {
 				}
 				return RenameGroupOutput{Group: groupInfo(g)}, nil
 			},
+			Preview: func(ctx context.Context, userID int64, in RenameGroupInput) (Preview, error) {
+				name, err := validGroupName(in.Name)
+				if err != nil {
+					return Preview{}, err
+				}
+				g, err := loadGroup(ctx, cfg, userID, in.GroupID)
+				if err != nil {
+					return Preview{}, err
+				}
+				if g.IsSystem {
+					return Preview{}, fmt.Errorf("%s", systemGroupReadOnlyMsg)
+				}
+				if strings.EqualFold(name, store.RecommendedGroupName) {
+					return Preview{}, fmt.Errorf("%s", reservedGroupNameMsg)
+				}
+				groups, err := cfg.Store.ListWordGroups(ctx, g.NotebookID)
+				if err != nil {
+					return Preview{}, toolError("rename_group preview: list groups", err)
+				}
+				for _, other := range groups {
+					if other.ID != g.ID && strings.EqualFold(other.Name, name) {
+						return Preview{}, fmt.Errorf("已经有同名的分组了")
+					}
+				}
+				return Preview{
+					Subject: fmt.Sprintf("分组「%s」", g.Name),
+					Change:  fmt.Sprintf("重命名为「%s」", name),
+					Impact:  1,
+				}, nil
+			},
 		}),
 		newTypedTool(typedSpec[DeleteGroupInput, DeleteGroupOutput]{
 			Name:          "delete_group",
@@ -319,6 +376,27 @@ func groupTools(cfg Config) []Tool {
 					return DeleteGroupOutput{}, fmt.Errorf("删除分组失败，请稍后重试")
 				}
 				return DeleteGroupOutput{Deleted: true, Name: g.Name}, nil
+			},
+			Preview: func(ctx context.Context, userID int64, in DeleteGroupInput) (Preview, error) {
+				g, err := loadGroup(ctx, cfg, userID, in.GroupID)
+				if err != nil {
+					return Preview{}, err
+				}
+				if g.IsSystem {
+					return Preview{}, fmt.Errorf("%s", systemGroupReadOnlyMsg)
+				}
+				ids, err := cfg.Store.GroupWordIDs(ctx, userID, g.ID)
+				if errors.Is(err, store.ErrNotFound) {
+					return Preview{}, fmt.Errorf("分组不存在")
+				}
+				if err != nil {
+					return Preview{}, toolError("delete_group preview: group words", err)
+				}
+				return Preview{
+					Subject: fmt.Sprintf("分组「%s」", g.Name),
+					Change:  "删除分组（单词保留在生词本中）",
+					Impact:  len(ids),
+				}, nil
 			},
 		}),
 		newTypedTool(typedSpec[GroupWordsInput, AddGroupWordsOutput]{
@@ -373,6 +451,37 @@ func groupTools(cfg Config) []Tool {
 					return AddGroupWordsOutput{}, fmt.Errorf("保存分组单词失败，请稍后重试")
 				}
 				return out, nil
+			},
+			Preview: func(ctx context.Context, userID int64, in GroupWordsInput) (Preview, error) {
+				if len(in.Words) > maxGroupWords {
+					return Preview{}, fmt.Errorf("一次最多处理 %d 个单词", maxGroupWords)
+				}
+				names, err := normalizeGroupWordNames(in.Words)
+				if err != nil {
+					return Preview{}, err
+				}
+				g, current, found, notFound, err := resolveGroupWords(ctx, cfg, userID, in.GroupID, names)
+				if err != nil {
+					return Preview{}, err
+				}
+				added, alreadyPresent := 0, 0
+				for _, name := range names {
+					w, ok := found[strings.ToLower(name)]
+					if !ok {
+						continue
+					}
+					if current[w.ID] {
+						alreadyPresent++
+					} else {
+						added++
+					}
+				}
+				return Preview{
+					Subject: fmt.Sprintf("分组「%s」", g.Name),
+					Change: fmt.Sprintf("加入 %d 个单词（%d 个已存在，%d 个不在生词本中）",
+						added, alreadyPresent, len(notFound)),
+					Impact: added,
+				}, nil
 			},
 		}),
 		newTypedTool(typedSpec[GroupWordsInput, RemoveGroupWordsOutput]{
@@ -430,6 +539,37 @@ func groupTools(cfg Config) []Tool {
 					return RemoveGroupWordsOutput{}, fmt.Errorf("保存分组单词失败，请稍后重试")
 				}
 				return out, nil
+			},
+			Preview: func(ctx context.Context, userID int64, in GroupWordsInput) (Preview, error) {
+				if len(in.Words) > maxGroupWords {
+					return Preview{}, fmt.Errorf("一次最多处理 %d 个单词", maxGroupWords)
+				}
+				names, err := normalizeGroupWordNames(in.Words)
+				if err != nil {
+					return Preview{}, err
+				}
+				g, current, found, notFound, err := resolveGroupWords(ctx, cfg, userID, in.GroupID, names)
+				if err != nil {
+					return Preview{}, err
+				}
+				removed, notPresent := 0, 0
+				for _, name := range names {
+					w, ok := found[strings.ToLower(name)]
+					if !ok {
+						continue
+					}
+					if current[w.ID] {
+						removed++
+					} else {
+						notPresent++
+					}
+				}
+				return Preview{
+					Subject: fmt.Sprintf("分组「%s」", g.Name),
+					Change: fmt.Sprintf("移出 %d 个单词（%d 个不在分组中，%d 个不在生词本中）",
+						removed, notPresent, len(notFound)),
+					Impact: removed,
+				}, nil
 			},
 		}),
 	}

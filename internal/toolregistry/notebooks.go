@@ -81,6 +81,22 @@ func notebookTools(cfg Config) []Tool {
 				}
 				return NotebookOutput{Notebook: notebookInfo(nb)}, nil
 			},
+			Preview: func(ctx context.Context, userID int64, in CreateNotebookInput) (Preview, error) {
+				name, err := validNotebookName(in.Name)
+				if err != nil {
+					return Preview{}, err
+				}
+				nbs, err := cfg.Store.ListNotebooks(ctx, userID)
+				if err != nil {
+					return Preview{}, toolError("create_notebook preview", err)
+				}
+				for _, nb := range nbs {
+					if strings.EqualFold(nb.Name, name) {
+						return Preview{}, fmt.Errorf("已经有同名的生词本了")
+					}
+				}
+				return Preview{Subject: "生词本", Change: fmt.Sprintf("新建生词本「%s」", name), Impact: 1}, nil
+			},
 		}),
 		newTypedTool(typedSpec[RenameNotebookInput, NotebookOutput]{
 			Name:          "rename_notebook",
@@ -104,6 +120,30 @@ func notebookTools(cfg Config) []Tool {
 					return NotebookOutput{}, toolError("rename_notebook", err)
 				}
 				return NotebookOutput{Notebook: notebookInfo(nb)}, nil
+			},
+			Preview: func(ctx context.Context, userID int64, in RenameNotebookInput) (Preview, error) {
+				name, err := validNotebookName(in.Name)
+				if err != nil {
+					return Preview{}, err
+				}
+				nb, err := loadNotebook(ctx, cfg, userID, in.NotebookID)
+				if err != nil {
+					return Preview{}, err
+				}
+				nbs, err := cfg.Store.ListNotebooks(ctx, userID)
+				if err != nil {
+					return Preview{}, toolError("rename_notebook preview", err)
+				}
+				for _, other := range nbs {
+					if other.ID != nb.ID && strings.EqualFold(other.Name, name) {
+						return Preview{}, fmt.Errorf("已经有同名的生词本了")
+					}
+				}
+				return Preview{
+					Subject: fmt.Sprintf("生词本「%s」", nb.Name),
+					Change:  fmt.Sprintf("重命名为「%s」", name),
+					Impact:  1,
+				}, nil
 			},
 		}),
 	}
