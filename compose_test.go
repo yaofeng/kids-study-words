@@ -26,6 +26,8 @@ func TestComposePassesReportAgentEnv(t *testing.T) {
 	}{
 		{"REPORT_AGENT_MAX_LLM_CALLS", "REPORT_AGENT_MAX_LLM_CALLS: ${REPORT_AGENT_MAX_LLM_CALLS:-24}", "REPORT_AGENT_MAX_LLM_CALLS=24"},
 		{"REPORT_AGENT_TIMEOUT", "REPORT_AGENT_TIMEOUT: ${REPORT_AGENT_TIMEOUT:-10m}", "REPORT_AGENT_TIMEOUT=10m"},
+		{"CHAT_AGENT_MAX_LLM_CALLS", "CHAT_AGENT_MAX_LLM_CALLS: ${CHAT_AGENT_MAX_LLM_CALLS:-100}", "CHAT_AGENT_MAX_LLM_CALLS=100"},
+		{"CHAT_AGENT_TIMEOUT", "CHAT_AGENT_TIMEOUT: ${CHAT_AGENT_TIMEOUT:-10m}", "CHAT_AGENT_TIMEOUT=10m"},
 	} {
 		if !strings.Contains(string(compose), tc.composeValue) {
 			t.Errorf("docker-compose.yml should pass %s with its default", tc.key)

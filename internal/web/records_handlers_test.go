@@ -180,3 +180,24 @@ func TestRecordsBackLinkValidatesRunOwnershipAndDate(t *testing.T) {
 		t.Fatal("untrusted return URL leaked")
 	}
 }
+
+func TestRecordsHighlightsReportsNav(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	body := tc.get("/records?date=2026-12-11").Body.String()
+	for _, want := range []string{
+		`data-active="reports"`,
+		`href="/reports" class="nav-link is-active"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("records page missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{
+		`data-active="records"`,
+		`href="/lookup" class="nav-link is-active"`,
+	} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("records page must not contain %q", forbidden)
+		}
+	}
+}

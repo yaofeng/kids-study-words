@@ -774,3 +774,13 @@ func TestMessageBlocksAndEventsNeverContainRawToolPayload(t *testing.T) {
 		}
 	}
 }
+
+func TestNewDefaultsChatModelCallBudget(t *testing.T) {
+	svc := New(Options{})
+	if svc.maxModelCalls != 100 {
+		t.Fatalf("default maxModelCalls = %d, want 100", svc.maxModelCalls)
+	}
+	if svc.timeout != 10*time.Minute || svc.runStaleAfter != 15*time.Minute || svc.proposalTTL != 10*time.Minute {
+		t.Fatalf("defaults = timeout %v stale %v ttl %v", svc.timeout, svc.runStaleAfter, svc.proposalTTL)
+	}
+}

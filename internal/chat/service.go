@@ -20,7 +20,7 @@ import (
 const (
 	defaultChatTimeout   = 10 * time.Minute
 	defaultProposalTTL   = 10 * time.Minute
-	defaultMaxModelCalls = 32
+	defaultMaxModelCalls = 100
 	maxChatInputRunes    = 2000
 	maxChatTitleRunes    = 20
 	maxSessionTitleRunes = 40
@@ -345,6 +345,9 @@ func (s *Service) Retry(ctx context.Context, p RetryParams) (SendResult, error) 
 	if errors.Is(err, store.ErrChatRunActive) {
 		return SendResult{}, busyError()
 	}
+	if errors.Is(err, store.ErrChatRunAlreadyRetried) {
+		return SendResult{}, alreadyRetriedError()
+	}
 	if err != nil {
 		return SendResult{}, err
 	}
@@ -436,6 +439,10 @@ func (s *Service) SessionView(ctx context.Context, userID int64, sessionID strin
 	if err != nil {
 		return SessionView{}, err
 	}
+	page, err = s.applyRetryAvailability(ctx, userID, sessionID, page)
+	if err != nil {
+		return SessionView{}, err
+	}
 	view := SessionView{Session: session, Messages: page, AIEnabled: s.Enabled()}
 	s.mu.Lock()
 	for _, ar := range s.runs {
@@ -456,7 +463,54 @@ func (s *Service) Messages(ctx context.Context, userID int64, sessionID string, 
 	if _, err := s.store.ChatSessionByID(ctx, userID, sessionID); err != nil {
 		return store.ChatMessagePage{}, err
 	}
-	return s.store.ListChatMessages(ctx, userID, sessionID, beforeSeq, limit)
+	page, err := s.store.ListChatMessages(ctx, userID, sessionID, beforeSeq, limit)
+	if err != nil {
+		return store.ChatMessagePage{}, err
+	}
+	return s.applyRetryAvailability(ctx, userID, sessionID, page)
+}
+
+// applyRetryAvailability clears the retry action from historical failure
+// blocks whose original run already has a running or successful retry.
+func (s *Service) applyRetryAvailability(ctx context.Context, userID int64, sessionID string, page store.ChatMessagePage) (store.ChatMessagePage, error) {
+	if len(page.Messages) == 0 {
+		return page, nil
+	}
+	retried, err := s.store.RetriedRunIDs(ctx, userID, sessionID)
+	if err != nil {
+		return store.ChatMessagePage{}, err
+	}
+	if len(retried) == 0 {
+		return page, nil
+	}
+	out := page
+	out.Messages = make([]store.ChatMessage, len(page.Messages))
+	copy(out.Messages, page.Messages)
+	for i := range out.Messages {
+		msg := &out.Messages[i]
+		if msg.Role != store.ChatRoleAssistant || msg.Status != store.ChatMessageStatusError {
+			continue
+		}
+		var blocks []Block
+		if err := json.Unmarshal(msg.Blocks, &blocks); err != nil {
+			continue
+		}
+		changed := false
+		for j := range blocks {
+			if blocks[j].Type == "error" && blocks[j].Retryable && retried[blocks[j].RunID] {
+				blocks[j].Retryable = false
+				changed = true
+			}
+		}
+		if changed {
+			raw, err := json.Marshal(blocks)
+			if err != nil {
+				return store.ChatMessagePage{}, err
+			}
+			msg.Blocks = raw
+		}
+	}
+	return out, nil
 }
 
 // RenameSession validates and updates a session title.
@@ -946,6 +1000,14 @@ func (s *Service) finalize(ctx context.Context, ar *activeRun, runErr error) {
 		errorCode = "model_error"
 		errorMessage = "AI 暂时没有响应，请稍后重试。"
 		retryable = true
+	}
+	if status == store.ChatRunStatusFailed {
+		// Persist the failure reason and retry metadata with the message so
+		// history reloads can restore the error notice and retry action.
+		ar.addBlock(Block{
+			Type: "error", Code: errorCode, Message: errorMessage,
+			Retryable: retryable, RunID: ar.runID,
+		})
 	}
 
 	cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

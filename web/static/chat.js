@@ -155,7 +155,10 @@
   function setBusy(busy) {
     state.busy = busy;
     if (stopBtn) stopBtn.hidden = !busy;
-    if (sendBtn) sendBtn.disabled = busy || !state.enabled;
+    if (sendBtn) {
+      sendBtn.hidden = busy;
+      sendBtn.disabled = !state.enabled;
+    }
   }
 
   function closeStream() {
@@ -248,6 +251,17 @@
     return "/api/chat/proposals/" + encodeURIComponent(proposalID) + "/" + action;
   }
 
+  function formatLocalClock(iso) {
+    if (!iso) return "";
+    var date = new Date(iso);
+    if (isNaN(date.getTime())) return "";
+    var hours = String(date.getHours());
+    var minutes = String(date.getMinutes());
+    if (hours.length < 2) hours = "0" + hours;
+    if (minutes.length < 2) minutes = "0" + minutes;
+    return hours + ":" + minutes;
+  }
+
   function updateProposalCard(ev, target) {
     if (!ev.proposal_id) return;
     var card = proposalCard(ev.proposal_id, target);
@@ -279,7 +293,8 @@
       actions.appendChild(cancelBtn);
     }
     if (ev.expires_at && proposalState === "pending") {
-      status.textContent = "等待确认（" + ev.expires_at + " 过期）";
+      var expiry = formatLocalClock(ev.expires_at);
+      status.textContent = expiry ? "等待确认（" + expiry + " 前确认）" : "等待确认";
     } else {
       var labels = {
         pending: "等待确认",
@@ -336,6 +351,8 @@
       note.className = "chat-message context-note";
       note.textContent = block.label || "";
       if (block.label) scope.appendChild(note);
+    } else if (block.type === "error") {
+      showError(block.message || "回答失败，请稍后重试。", !!block.retryable, block.run_id || "", scope);
     }
   }
 
@@ -353,7 +370,7 @@
     } else {
       blocks.forEach(function (b) {
         if (b.type === "text") renderBlock({ type: "text", text: b.text }, target);
-        else if (b.type === "tool" || b.type === "proposal" || b.type === "context") renderBlock(b, target);
+        else if (b.type === "tool" || b.type === "proposal" || b.type === "context" || b.type === "error") renderBlock(b, target);
       });
     }
     resetAssistantBubble();
@@ -393,7 +410,8 @@
     });
   }
 
-  function showError(message, retryable, runID) {
+  function showError(message, retryable, runID, target) {
+    var scope = target || messagesEl;
     var box = document.createElement("div");
     box.className = "chat-error";
     var text = document.createElement("span");
@@ -405,30 +423,43 @@
       retryBtn.className = "btn btn-small";
       retryBtn.textContent = "重试";
       retryBtn.addEventListener("click", function () {
-        retryRun(runID);
+        retryRun(runID, retryBtn);
       });
       box.appendChild(retryBtn);
     }
-    messagesEl.appendChild(box);
-    messagesEl.scrollTop = messagesEl.scrollHeight;
+    scope.appendChild(box);
+    if (scope === messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
   }
 
-  function retryRun(oldRunID) {
+  function retryRun(oldRunID, triggerBtn) {
     if (!state.sessionID) return;
+    if (triggerBtn) triggerBtn.disabled = true;
     var gen = state.generation;
     var sid = state.sessionID;
     var url = "/api/chat/sessions/" + encodeURIComponent(sid) + "/runs/" + encodeURIComponent(oldRunID) + "/retry";
     requestJSON(url, "POST", { idempotency_key: newIdempotencyKey() }).then(function (res) {
       if (gen !== state.generation) return;
       if (!res.ok || !res.data) {
+        if (triggerBtn) {
+          if (res.data && res.data.status === "already_retried") {
+            triggerBtn.hidden = true;
+          } else {
+            triggerBtn.disabled = false;
+          }
+        }
         var message = (res.data && res.data.message) || "暂时不能重试。";
         showError(message, false, null);
         return;
+      }
+      if (triggerBtn) {
+        triggerBtn.disabled = true;
+        triggerBtn.hidden = true;
       }
       setBusy(true);
       setStatus("正在回答");
       followRun(res.data.events_url, res.data.run_id, 0);
     }).catch(function () {
+      if (triggerBtn) triggerBtn.disabled = false;
       showError("网络异常，请稍后重试。", true, oldRunID);
     });
   }

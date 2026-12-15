@@ -35,7 +35,7 @@ type Event struct {
 
 // Block is one content block of a persisted chat message.
 type Block struct {
-	Type       string `json:"type"` // text | tool | proposal | context
+	Type       string `json:"type"` // text | tool | proposal | context | error
 	Text       string `json:"text,omitempty"`
 	Label      string `json:"label,omitempty"`
 	OK         *bool  `json:"ok,omitempty"`
@@ -48,4 +48,8 @@ type Block struct {
 	Result     string `json:"result,omitempty"`
 	Kind       string `json:"kind,omitempty"`
 	ID         int64  `json:"id,omitempty"`
+	Code       string `json:"code,omitempty"`
+	Message    string `json:"message,omitempty"`
+	Retryable  bool   `json:"retryable,omitempty"`
+	RunID      string `json:"run_id,omitempty"`
 }

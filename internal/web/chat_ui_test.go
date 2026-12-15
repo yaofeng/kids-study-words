@@ -89,6 +89,7 @@ func TestChatCSSContract(t *testing.T) {
 	for _, want := range []string{
 		".chat-assistant", ".chat-panel", ".chat-bot", "env(safe-area-inset-bottom)",
 		"prefers-reduced-motion", "max-height: 85dvh", "min-height: 44px",
+		".chat-input-wrap", ".chat-icon-btn",
 	} {
 		if !strings.Contains(css, want) {
 			t.Fatalf("input.css missing %q", want)
@@ -127,5 +128,97 @@ func TestChatJSInteractionFixes(t *testing.T) {
 	}
 	if !strings.Contains(src, "vv.offsetTop") || !strings.Contains(src, "panel.style.bottom") {
 		t.Fatal("mobile keyboard handling must position the panel using visualViewport offset")
+	}
+}
+
+func TestChatAssistantIconControlsAndInputActions(t *testing.T) {
+	tc := newChatTestClient(t, newScriptedAgent(""))
+	body := tc.get("/lookup").Body.String()
+	partials, err := os.ReadFile("../../web/templates/partials.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(partials)
+	for _, name := range []string{"icon_send", "icon_stop", "icon_new_chat", "icon_history"} {
+		if !strings.Contains(src, `{{define "`+name+`"}}`) {
+			t.Fatalf("partials.html missing icon template %s", name)
+		}
+	}
+	for _, want := range []string{
+		`data-chat-new aria-label="新对话" title="新对话"`,
+		`data-chat-history-toggle aria-expanded="false" aria-controls="chat-history" aria-label="历史" title="历史"`,
+		`<div class="chat-input-wrap">`,
+		`class="chat-icon-btn chat-send-btn" type="submit" data-chat-send aria-label="发送" title="发送"`,
+		`class="chat-icon-btn chat-stop-btn" type="button" data-chat-stop hidden aria-label="停止" title="停止"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("chat mount missing %q: %s", want, body)
+		}
+	}
+	for _, forbidden := range []string{
+		`data-chat-send>发送</button>`,
+		`data-chat-stop hidden>停止</button>`,
+		`>新对话</button>`,
+		`>历史</button>`,
+	} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("old text button still rendered: %q", forbidden)
+		}
+	}
+	js, err := os.ReadFile("../../web/static/chat.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jsSrc := string(js)
+	for _, want := range []string{
+		"sendBtn.hidden = busy",
+		"stopBtn.hidden = !busy",
+	} {
+		if !strings.Contains(jsSrc, want) {
+			t.Fatalf("chat.js missing state toggle %q", want)
+		}
+	}
+}
+
+func TestChatJSFailureHistoryAndExpiryFormat(t *testing.T) {
+	js, err := os.ReadFile("../../web/static/chat.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(js)
+	for _, want := range []string{
+		"function formatLocalClock(iso)",
+		"date.getHours()",
+		"date.getMinutes()",
+		" 前确认",
+		`block.type === "error"`,
+		`showError(block.message || "回答失败，请稍后重试。", !!block.retryable, block.run_id || "", scope)`,
+		`b.type === "tool" || b.type === "proposal" || b.type === "context" || b.type === "error"`,
+	} {
+		if !strings.Contains(src, want) {
+			t.Fatalf("chat.js missing %q", want)
+		}
+	}
+	if strings.Contains(src, `ev.expires_at + " 过期"`) {
+		t.Fatal("proposal expiry must not render the raw ISO string")
+	}
+}
+
+func TestChatJSRetryButtonConsumedContract(t *testing.T) {
+	js, err := os.ReadFile("../../web/static/chat.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(js)
+	for _, want := range []string{
+		"retryRun(runID, retryBtn)",
+		"function retryRun(oldRunID, triggerBtn)",
+		"triggerBtn.hidden = true",
+		"triggerBtn.disabled = false",
+		`res.data.status === "already_retried"`,
+	} {
+		if !strings.Contains(src, want) {
+			t.Fatalf("chat.js missing %q", want)
+		}
 	}
 }

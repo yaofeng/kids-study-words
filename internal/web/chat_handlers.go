@@ -44,6 +44,10 @@ func (s *Server) writeChatError(w http.ResponseWriter, err error) {
 		writeChatJSON(w, http.StatusBadRequest, map[string]any{
 			"status": "invalid_context", "message": "页面上下文已失效，请刷新后再试。",
 		})
+	case errors.Is(err, chat.ErrAlreadyRetried):
+		writeChatJSON(w, http.StatusConflict, map[string]any{
+			"status": "already_retried", "message": "这条回复已经重试过了。",
+		})
 	case errors.Is(err, chat.ErrWriteResultUnknown):
 		writeChatJSON(w, http.StatusConflict, map[string]any{
 			"status": "write_result_unknown", "message": "上一次的操作结果还不确定，暂时不能重试。请刷新确认后再试。",

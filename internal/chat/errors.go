@@ -9,6 +9,7 @@ var (
 	ErrInvalidInput       = errors.New("chat: invalid input")
 	ErrInvalidContext     = errors.New("chat: invalid context")
 	ErrWriteResultUnknown = errors.New("chat: previous write result is unknown")
+	ErrAlreadyRetried     = errors.New("chat: run was already retried")
 )
 
 // userError wraps a sentinel with a child-readable Chinese message while
@@ -27,4 +28,8 @@ func invalidInput(msg string) error {
 
 func busyError() error {
 	return &userError{err: ErrBusy, msg: "正在回复上一条消息，请稍候。"}
+}
+
+func alreadyRetriedError() error {
+	return &userError{err: ErrAlreadyRetried, msg: "这条回复已经重试过了。"}
 }
