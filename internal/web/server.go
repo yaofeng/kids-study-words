@@ -14,6 +14,7 @@ import (
 
 	"github.com/yaofeng/kids-study-words/internal/ai"
 	"github.com/yaofeng/kids-study-words/internal/auth"
+	"github.com/yaofeng/kids-study-words/internal/chat"
 	"github.com/yaofeng/kids-study-words/internal/mcpserver"
 	"github.com/yaofeng/kids-study-words/internal/recall"
 	"github.com/yaofeng/kids-study-words/internal/store"
@@ -47,6 +48,7 @@ type Options struct {
 	CookieSecure bool
 	Now          func() time.Time
 	Tools        *toolregistry.Set
+	Chat         *chat.Service
 }
 
 // Server owns routing, rendering, and authentication state.
@@ -65,6 +67,7 @@ type Server struct {
 	assetVersion string
 	renderer     *renderer
 	mcp          http.Handler
+	chat         *chat.Service
 	handler      http.Handler
 
 	// heartbeatInterval is the stream heartbeat period; tests may shorten it.
@@ -109,8 +112,12 @@ func New(opts Options) (*Server, error) {
 		recall:            recall.NewManager(),
 		assetVersion:      staticVersion(staticFS),
 		heartbeatInterval: 15 * time.Second,
+		chat:              opts.Chat,
 	}
 	s.renderer = newRenderer(tmplFS, s.templateFuncs())
+	if s.chat != nil {
+		s.chat.AttachRecall(s.recall)
+	}
 	tools := opts.Tools
 	if tools == nil {
 		tools = toolregistry.New(toolregistry.Config{
@@ -217,6 +224,16 @@ func (s *Server) routes(staticFS fs.FS) http.Handler {
 	mux.HandleFunc("GET /recall/{id}/restart", s.handleRecallRestart)
 
 	mux.HandleFunc("GET /records", s.handleRecords)
+
+	mux.HandleFunc("GET /api/chat/sessions", s.handleChatSessions)
+	mux.HandleFunc("POST /api/chat/messages", s.handleChatSend)
+	mux.HandleFunc("GET /api/chat/sessions/{session_id}", s.handleChatSession)
+	mux.HandleFunc("GET /api/chat/sessions/{session_id}/messages", s.handleChatSessionMessages)
+	mux.HandleFunc("POST /api/chat/sessions/{session_id}/rename", s.handleChatSessionRename)
+	mux.HandleFunc("POST /api/chat/sessions/{session_id}/delete", s.handleChatSessionDelete)
+	mux.HandleFunc("POST /api/chat/sessions/{session_id}/runs/{run_id}/retry", s.handleChatRetry)
+	mux.HandleFunc("GET /api/chat/sessions/{session_id}/runs/{run_id}/events", s.handleChatEvents)
+	mux.HandleFunc("POST /api/chat/sessions/{session_id}/runs/{run_id}/cancel", s.handleChatCancel)
 
 	mux.HandleFunc("GET /reports", s.handleReportsList)
 	mux.HandleFunc("GET /reports/{date}", s.handleReportDetail)

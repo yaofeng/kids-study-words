@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net"
 	"net/http"
@@ -140,6 +141,12 @@ func (s *Server) sessionMiddleware(next http.Handler) http.Handler {
 		}
 
 		if currentSession(r) == nil && !publicPath(r.URL.Path) {
+			if strings.HasPrefix(r.URL.Path, "/api/") {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusUnauthorized)
+				_ = json.NewEncoder(w).Encode(map[string]any{"status": "unauthenticated", "message": "请先登录。"})
+				return
+			}
 			if isHtmx(r) {
 				w.Header().Set("HX-Redirect", "/login")
 				w.WriteHeader(http.StatusUnauthorized)
