@@ -254,3 +254,15 @@ func TestNavHitAreasAndSafeArea(t *testing.T) {
 		t.Error(".app-nav should use backdrop-filter")
 	}
 }
+
+func TestNotebookCardOverlayLayering(t *testing.T) {
+	css := readInputCSS(t)
+	link := ruleBlock(css, ".notebook-link::after")
+	if !strings.Contains(link, "position: absolute") || !strings.Contains(link, "inset: 0") {
+		t.Fatal(".notebook-link::after must cover the entire card")
+	}
+	if !strings.Contains(ruleBlock(css, ".notebook-card .notebook-foot"), "z-index: 2") ||
+		!strings.Contains(ruleBlock(css, ".notebook-card .notebook-settings"), "z-index: 2") {
+		t.Fatal("internal controls must sit above the overlay link")
+	}
+}

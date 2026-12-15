@@ -289,10 +289,26 @@
   .notebook-card .notebook-foot {
     @apply self-center;
     grid-area: foot;
+    position: relative;
+    z-index: 2;
   }
 
   .notebook-card .notebook-settings {
     @apply col-span-2 mt-2;
+    position: relative;
+    z-index: 2;
+  }
+
+  .notebook-link { color: inherit; text-decoration: none; }
+  .notebook-link::after { content: ""; position: absolute; inset: 0; z-index: 1; border-radius: inherit; }
+  .notebook-card { transition: transform .15s ease, box-shadow .15s ease; }
+  .notebook-card:has(.notebook-link:hover) { transform: translateY(-1px); }
+  .notebook-card:has(.notebook-link:active) { transform: scale(.995); }
+  .notebook-link:focus-visible { outline: none; }
+  .notebook-link:focus-visible::after { outline: 3px solid #1F73D6; outline-offset: 2px; }
+  @media (prefers-reduced-motion: reduce) {
+    .notebook-card { transition: none; }
+    .notebook-card:has(.notebook-link:hover), .notebook-card:has(.notebook-link:active) { transform: none; }
   }
 
   .notebook-head {
