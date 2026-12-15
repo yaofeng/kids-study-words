@@ -578,3 +578,89 @@ func TestMarkInterruptedChatRunsWritesTerminalEventAndMessage(t *testing.T) {
 		t.Fatalf("terminal event = %s", last.Payload)
 	}
 }
+
+func TestStartChatRunRejectsDuplicateRetryForSameOriginalRun(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	u, _, err := st.CreateFirstUser(ctx, "parent", "hash", "默认生词本")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC)
+	base := startTestChat(t, st, u.ID, "", "问题", "k1", "auth-a", "m", now)
+	if _, err := st.FinishChatRun(ctx, FinishChatRunParams{
+		UserID: u.ID, RunID: base.Run.RunID, Status: ChatRunStatusFailed,
+		ErrorCode: "model_error", AssistantBlocks: []byte(`[]`), AssistantStatus: ChatMessageStatusError, Now: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	retryParams := func(idem string) StartChatRunParams {
+		return StartChatRunParams{
+			UserID: u.ID, SessionID: base.Session.ID, UserMessageID: base.UserMessage.ID,
+			IdempotencyKey: idem, AuthSessionHash: "auth-a", RetryOfRunID: base.Run.RunID,
+			Model: "m", Now: now.Add(time.Minute), StaleAfter: time.Minute,
+		}
+	}
+	r1, err := st.StartChatRun(ctx, retryParams("r1"))
+	if err != nil {
+		t.Fatalf("first retry: %v", err)
+	}
+	has, err := st.HasRetryForRun(ctx, u.ID, base.Run.RunID)
+	if err != nil || !has {
+		t.Fatalf("HasRetryForRun running = %v err=%v", has, err)
+	}
+	ids, err := st.RetriedRunIDs(ctx, u.ID, base.Session.ID)
+	if err != nil || !ids[base.Run.RunID] {
+		t.Fatalf("RetriedRunIDs running = %v err=%v", ids, err)
+	}
+	if _, err := st.StartChatRun(ctx, retryParams("r2")); !errors.Is(err, ErrChatRunAlreadyRetried) {
+		t.Fatalf("second retry while running = %v, want ErrChatRunAlreadyRetried", err)
+	}
+	if _, err := st.FinishChatRun(ctx, FinishChatRunParams{
+		UserID: u.ID, RunID: r1.Run.RunID, Status: ChatRunStatusDone,
+		AssistantBlocks: []byte(`[{"type":"text","text":"好"}]`), AssistantStatus: ChatMessageStatusDone, Now: now.Add(2 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.StartChatRun(ctx, retryParams("r3")); !errors.Is(err, ErrChatRunAlreadyRetried) {
+		t.Fatalf("retry after success = %v, want ErrChatRunAlreadyRetried", err)
+	}
+	// Replaying the original successful retry idempotency key still dedupes.
+	again, err := st.StartChatRun(ctx, retryParams("r1"))
+	if err != nil || !again.Duplicate || again.Run.RunID != r1.Run.RunID {
+		t.Fatalf("idempotent replay = %+v err=%v", again, err)
+	}
+
+	// A failed retry does not block creating another retry for the same original run.
+	base2 := startTestChat(t, st, u.ID, "", "问题2", "k4", "auth-a", "m", now)
+	if _, err := st.FinishChatRun(ctx, FinishChatRunParams{
+		UserID: u.ID, RunID: base2.Run.RunID, Status: ChatRunStatusFailed,
+		ErrorCode: "model_error", AssistantBlocks: []byte(`[]`), AssistantStatus: ChatMessageStatusError, Now: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r2, err := st.StartChatRun(ctx, StartChatRunParams{
+		UserID: u.ID, SessionID: base2.Session.ID, UserMessageID: base2.UserMessage.ID,
+		IdempotencyKey: "r5", AuthSessionHash: "auth-a", RetryOfRunID: base2.Run.RunID,
+		Model: "m", Now: now.Add(time.Minute), StaleAfter: time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("retry base2: %v", err)
+	}
+	if _, err := st.FinishChatRun(ctx, FinishChatRunParams{
+		UserID: u.ID, RunID: r2.Run.RunID, Status: ChatRunStatusFailed,
+		ErrorCode: "model_error", AssistantBlocks: []byte(`[]`), AssistantStatus: ChatMessageStatusError, Now: now.Add(2 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := st.HasRetryForRun(ctx, u.ID, base2.Run.RunID); err != nil || has {
+		t.Fatalf("failed retry should not count: has=%v err=%v", has, err)
+	}
+	if _, err := st.StartChatRun(ctx, StartChatRunParams{
+		UserID: u.ID, SessionID: base2.Session.ID, UserMessageID: base2.UserMessage.ID,
+		IdempotencyKey: "r6", AuthSessionHash: "auth-a", RetryOfRunID: base2.Run.RunID,
+		Model: "m", Now: now.Add(3 * time.Minute), StaleAfter: time.Minute,
+	}); err != nil {
+		t.Fatalf("retry after failed retry: %v", err)
+	}
+}

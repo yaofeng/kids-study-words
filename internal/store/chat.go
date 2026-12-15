@@ -40,6 +40,7 @@ const (
 var (
 	ErrChatRunActive           = errors.New("store: a chat run is already active")
 	ErrChatRunNotRunning       = errors.New("store: chat run is not running")
+	ErrChatRunAlreadyRetried   = errors.New("store: chat run was already retried")
 	ErrChatProposalWrongDevice = errors.New("store: proposal belongs to another login session")
 	ErrChatProposalExpired     = errors.New("store: chat proposal expired")
 	ErrChatProposalConflict    = errors.New("store: chat proposal is not pending")
@@ -372,6 +373,18 @@ func (s *Store) StartChatRun(ctx context.Context, p StartChatRunParams) (StartCh
 				return StartChatRunResult{}, err
 			}
 			return StartChatRunResult{Session: session, UserMessage: msg, Run: existing, Duplicate: true}, nil
+		}
+	}
+
+	if p.RetryOfRunID != "" {
+		var retries int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM chat_runs WHERE user_id = ? AND retry_of_run_id = ? AND status IN (?, ?)`,
+			p.UserID, p.RetryOfRunID, ChatRunStatusRunning, ChatRunStatusDone).Scan(&retries); err != nil {
+			return StartChatRunResult{}, fmt.Errorf("check retry: %w", err)
+		}
+		if retries > 0 {
+			return StartChatRunResult{}, ErrChatRunAlreadyRetried
 		}
 	}
 
@@ -737,6 +750,41 @@ func (s *Store) ActiveChatRun(ctx context.Context, userID int64, sessionID strin
 	return scanChatRun(s.db.QueryRowContext(ctx,
 		`SELECT `+chatRunColumns+` FROM chat_runs WHERE session_id = ? AND user_id = ? AND status = ? ORDER BY id DESC LIMIT 1`,
 		sessionID, userID, ChatRunStatusRunning))
+}
+
+// HasRetryForRun reports whether originalRunID already has a running or
+// successful retry for userID.
+func (s *Store) HasRetryForRun(ctx context.Context, userID int64, originalRunID string) (bool, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM chat_runs
+		WHERE user_id = ? AND retry_of_run_id = ? AND status IN (?, ?)`,
+		userID, originalRunID, ChatRunStatusRunning, ChatRunStatusDone).Scan(&n); err != nil {
+		return false, fmt.Errorf("check chat retry: %w", err)
+	}
+	return n > 0, nil
+}
+
+// RetriedRunIDs returns original failed run IDs in a session that already
+// have a running or successful retry.
+func (s *Store) RetriedRunIDs(ctx context.Context, userID int64, sessionID string) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT DISTINCT retry_of_run_id FROM chat_runs
+		WHERE user_id = ? AND session_id = ? AND retry_of_run_id <> '' AND status IN (?, ?)`,
+		userID, sessionID, ChatRunStatusRunning, ChatRunStatusDone)
+	if err != nil {
+		return nil, fmt.Errorf("list retried run ids: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[string]bool)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
 }
 
 // MarkInterruptedChatRuns fails every running chat run (used at startup) and

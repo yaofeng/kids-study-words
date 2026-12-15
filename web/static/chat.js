@@ -423,7 +423,7 @@
       retryBtn.className = "btn btn-small";
       retryBtn.textContent = "重试";
       retryBtn.addEventListener("click", function () {
-        retryRun(runID);
+        retryRun(runID, retryBtn);
       });
       box.appendChild(retryBtn);
     }
@@ -431,22 +431,35 @@
     if (scope === messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
   }
 
-  function retryRun(oldRunID) {
+  function retryRun(oldRunID, triggerBtn) {
     if (!state.sessionID) return;
+    if (triggerBtn) triggerBtn.disabled = true;
     var gen = state.generation;
     var sid = state.sessionID;
     var url = "/api/chat/sessions/" + encodeURIComponent(sid) + "/runs/" + encodeURIComponent(oldRunID) + "/retry";
     requestJSON(url, "POST", { idempotency_key: newIdempotencyKey() }).then(function (res) {
       if (gen !== state.generation) return;
       if (!res.ok || !res.data) {
+        if (triggerBtn) {
+          if (res.data && res.data.status === "already_retried") {
+            triggerBtn.hidden = true;
+          } else {
+            triggerBtn.disabled = false;
+          }
+        }
         var message = (res.data && res.data.message) || "暂时不能重试。";
         showError(message, false, null);
         return;
+      }
+      if (triggerBtn) {
+        triggerBtn.disabled = true;
+        triggerBtn.hidden = true;
       }
       setBusy(true);
       setStatus("正在回答");
       followRun(res.data.events_url, res.data.run_id, 0);
     }).catch(function () {
+      if (triggerBtn) triggerBtn.disabled = false;
       showError("网络异常，请稍后重试。", true, oldRunID);
     });
   }

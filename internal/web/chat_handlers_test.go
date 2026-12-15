@@ -792,3 +792,102 @@ func TestChatFailedTurnHistoryExposesErrorBlock(t *testing.T) {
 		}
 	})
 }
+
+func TestChatRetryDuplicateRejectedAndHistoryHidesRetry(t *testing.T) {
+	var calls int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	agent := &webScriptedAgent{run: func(ctx context.Context, req agentruntime.RunRequest, yield func(agentruntime.Event, error) bool) error {
+		if atomic.AddInt32(&calls, 1) == 1 {
+			return errors.New("boom")
+		}
+		close(started)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		yield(agentruntime.Event{Kind: agentruntime.EventTextDelta, Text: "重试好了。"}, nil)
+		return nil
+	}}
+	tc := newChatTestClient(t, agent)
+	sent := decodeChatSend(t, tc.postChatJSON("/api/chat/messages", map[string]any{"text": "你好", "idempotency_key": "k1"}))
+	waitChatRun(t, tc, sent.RunID, store.ChatRunStatusFailed)
+	retryPath := "/api/chat/sessions/" + sent.SessionID + "/runs/" + sent.RunID + "/retry"
+	firstRetry := tc.postChatJSON(retryPath, map[string]any{"idempotency_key": "r1"})
+	if firstRetry.Code != http.StatusAccepted {
+		t.Fatalf("retry code=%d body=%s", firstRetry.Code, firstRetry.Body)
+	}
+	var retried chatSendResponse
+	if err := json.Unmarshal(firstRetry.Body.Bytes(), &retried); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	// While the retry is running the server rejects another retry and history
+	// no longer offers a retry action for the original failure.
+	during := tc.postChatJSON(retryPath, map[string]any{"idempotency_key": "r2"})
+	if during.Code != http.StatusConflict || !strings.Contains(during.Body.String(), `"status":"already_retried"`) {
+		t.Fatalf("retry while running code=%d body=%s", during.Code, during.Body)
+	}
+	duringView := tc.get("/api/chat/sessions/" + sent.SessionID).Body.String()
+	if strings.Contains(duringView, `"retryable":true`) {
+		t.Fatalf("history still marks retryable while retry runs: %s", duringView)
+	}
+	close(release)
+	waitChatRun(t, tc, retried.RunID, store.ChatRunStatusDone)
+
+	body := tc.get("/api/chat/sessions/" + sent.SessionID).Body.String()
+	var view struct {
+		Messages []struct {
+			Role   string           `json:"role"`
+			Status string           `json:"status"`
+			Blocks []map[string]any `json:"blocks"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(body), &view); err != nil {
+		t.Fatalf("decode view %s: %v", body, err)
+	}
+	if len(view.Messages) != 3 {
+		t.Fatalf("messages = %+v", view.Messages)
+	}
+	errorMsg := view.Messages[1]
+	if errorMsg.Role != "assistant" || errorMsg.Status != "error" {
+		t.Fatalf("failure message = %+v", errorMsg)
+	}
+	var errorBlock map[string]any
+	for _, b := range errorMsg.Blocks {
+		if b["type"] == "error" {
+			errorBlock = b
+		}
+	}
+	if errorBlock == nil || errorBlock["run_id"] != sent.RunID {
+		t.Fatalf("error block = %+v", errorBlock)
+	}
+	if retryable, ok := errorBlock["retryable"].(bool); ok && retryable {
+		t.Fatalf("failure card still retryable after success: %+v", errorBlock)
+	}
+	if !strings.Contains(body, "重试好了。") {
+		t.Fatalf("successful retry answer missing: %s", body)
+	}
+	messagesBody := tc.get("/api/chat/sessions/" + sent.SessionID + "/messages").Body.String()
+	if strings.Contains(messagesBody, `"retryable":true`) {
+		t.Fatalf("older messages still mark retryable: %s", messagesBody)
+	}
+
+	// A second retry request for the original failed run is rejected and does
+	// not append another answer.
+	afterSuccess := tc.postChatJSON(retryPath, map[string]any{"idempotency_key": "r3"})
+	if afterSuccess.Code != http.StatusConflict || !strings.Contains(afterSuccess.Body.String(), `"status":"already_retried"`) {
+		t.Fatalf("retry after success code=%d body=%s", afterSuccess.Code, afterSuccess.Body)
+	}
+	finalBody := tc.get("/api/chat/sessions/" + sent.SessionID).Body.String()
+	var finalView struct {
+		Messages []map[string]any `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(finalBody), &finalView); err != nil {
+		t.Fatal(err)
+	}
+	if len(finalView.Messages) != 3 {
+		t.Fatalf("duplicate retry appended messages: %s", finalBody)
+	}
+}

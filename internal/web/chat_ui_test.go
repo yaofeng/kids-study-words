@@ -203,3 +203,22 @@ func TestChatJSFailureHistoryAndExpiryFormat(t *testing.T) {
 		t.Fatal("proposal expiry must not render the raw ISO string")
 	}
 }
+
+func TestChatJSRetryButtonConsumedContract(t *testing.T) {
+	js, err := os.ReadFile("../../web/static/chat.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(js)
+	for _, want := range []string{
+		"retryRun(runID, retryBtn)",
+		"function retryRun(oldRunID, triggerBtn)",
+		"triggerBtn.hidden = true",
+		"triggerBtn.disabled = false",
+		`res.data.status === "already_retried"`,
+	} {
+		if !strings.Contains(src, want) {
+			t.Fatalf("chat.js missing %q", want)
+		}
+	}
+}
