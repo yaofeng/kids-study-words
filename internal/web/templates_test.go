@@ -38,7 +38,7 @@ func TestStarsClampOutOfRange(t *testing.T) {
 func TestLayoutVersionsStaticAssets(t *testing.T) {
 	tc := newAuthedTestClient(t)
 	body := tc.get("/lookup").Body.String()
-	for _, asset := range []string{"app.css?v=", "app.js?v=", "htmx.min.js?v="} {
+	for _, asset := range []string{"app.css?v=", "app.js?v=", "htmx.min.js?v=", "chat.js?v="} {
 		if !strings.Contains(body, asset) {
 			t.Fatalf("asset %q should carry a content version: %s", asset, body)
 		}

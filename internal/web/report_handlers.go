@@ -170,6 +170,7 @@ func (s *Server) handleReportsList(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	base.ChatSuggestions = reportChatSuggestions
 	data.Base = base
 	if err := s.renderer.page(w, http.StatusOK, "reports", data); err != nil {
 		s.fail(w, r, err)
@@ -485,6 +486,7 @@ func (s *Server) renderReportDetail(w http.ResponseWriter, r *http.Request, data
 	if !ok {
 		return
 	}
+	base.ChatSuggestions = reportChatSuggestions
 	data.Base = base
 	if err := s.renderer.page(w, http.StatusOK, "report", data); err != nil {
 		s.fail(w, r, err)

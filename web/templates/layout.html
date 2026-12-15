@@ -7,8 +7,9 @@
   <link rel="stylesheet" href="/static/app.css?v={{.AssetVersion}}">
   <script src="/static/htmx.min.js?v={{.AssetVersion}}" defer></script>
   <script src="/static/app.js?v={{.AssetVersion}}" defer></script>
+  <script src="/static/chat.js?v={{.AssetVersion}}" defer></script>
 </head>
-<body class="min-h-screen bg-sky font-rounded text-ink" hx-headers='{"X-CSRF-Token":"{{.CSRF}}"}'>
+<body class="min-h-screen bg-sky font-rounded text-ink" data-user="{{.User.Username}}" hx-headers='{"X-CSRF-Token":"{{.CSRF}}"}'>
   <svg class="bg-doodles" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
     <g fill="#FFFFFF" opacity="0.45">
       <path d="M120 150c0-22 18-40 40-40 6 0 12 1 17 4 8-18 26-30 47-30 28 0 51 23 51 51h6c15 0 27 12 27 27s-12 27-27 27H160c-22 0-40-18-40-39z"/>
@@ -28,5 +29,6 @@
     {{if .Flash}}<div class="alert alert-success" role="status">{{.Flash}}</div>{{end}}
     {{template "content" .}}
   </main>
+  {{if .User.ID}}{{template "chat_mount" .}}{{end}}
 </body>
 </html>{{end}}

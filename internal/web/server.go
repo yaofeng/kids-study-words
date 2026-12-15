@@ -152,7 +152,7 @@ func (s *Server) Handler() http.Handler { return s.handler }
 // invalidates browsers' cached HTML/CSS/JS together.
 func staticVersion(fsys fs.FS) string {
 	h := sha256.New()
-	for _, name := range []string{"app.css", "app.js", "htmx.min.js"} {
+	for _, name := range []string{"app.css", "app.js", "htmx.min.js", "chat.js"} {
 		b, err := fs.ReadFile(fsys, name)
 		if err != nil {
 			slog.Warn("fingerprint static asset", "file", name, "err", err)
@@ -304,11 +304,12 @@ func (s *Server) pageData(w http.ResponseWriter, r *http.Request, title, active 
 // baseData assembles the data every page template needs.
 func (s *Server) baseData(w http.ResponseWriter, r *http.Request) (Base, error) {
 	data := Base{
-		User:         currentUser(r),
-		CSRF:         csrfFrom(r),
-		Flash:        popFlash(w, r),
-		Version:      s.version,
-		AssetVersion: s.assetVersion,
+		User:          currentUser(r),
+		CSRF:          csrfFrom(r),
+		Flash:         popFlash(w, r),
+		Version:       s.version,
+		AssetVersion:  s.assetVersion,
+		ChatAIEnabled: s.chatAIEnabled(),
 	}
 	if data.User.ID == 0 {
 		return data, nil
