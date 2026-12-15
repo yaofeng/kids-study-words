@@ -1,4 +1,4 @@
-package adkloop
+package agentruntime
 
 import (
 	"fmt"
@@ -7,11 +7,30 @@ import (
 
 	"google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
-
-	"github.com/yaofeng/kids-study-words/internal/report"
 )
 
-// eventMapper translates ADK session events into normalized loop events.
+// EventKind names one normalized event of an agent run.
+type EventKind string
+
+const (
+	EventTextDelta  EventKind = "text_delta"
+	EventToolCall   EventKind = "tool_call"
+	EventToolResult EventKind = "tool_result"
+)
+
+// Event is one normalized step emitted by Engine.Run.
+type Event struct {
+	Kind          EventKind
+	Text          string
+	ToolName      string
+	CallID        string
+	ArgsSummary   string
+	ResultSummary string
+	OK            bool
+	ElapsedMS     int64
+}
+
+// EventMapper translates ADK session events into normalized events.
 //
 // Streaming shape of the OpenAI-compatible provider: text arrives as
 // Partial=true events, then one final non-partial event whose Content also
@@ -19,7 +38,7 @@ import (
 // text as it arrives and suppresses the final copy; only a turn that streamed
 // no text at all emits its final text, exactly once. Thought/reasoning parts
 // never produce events.
-type eventMapper struct {
+type EventMapper struct {
 	summarizeArgs map[string]func(map[string]any) string
 	// callStarted records when a tool call was surfaced so its function
 	// response can report elapsed milliseconds by call id.
@@ -29,29 +48,22 @@ type eventMapper struct {
 	now            func() time.Time
 }
 
-// newEventMapper builds a mapper that summarizes tool arguments with the same
-// report.AgentTool.SummarizeArgs closures the model was given.
-func newEventMapper(tools []report.AgentTool) *eventMapper {
-	summaries := make(map[string]func(map[string]any) string, len(tools))
-	for _, tool := range tools {
-		summarize := tool.SummarizeArgs
-		if summarize == nil {
-			name := tool.Name
-			summarize = func(args map[string]any) string {
-				return report.SummarizeToolArgs(name, args)
-			}
-		}
-		summaries[tool.Name] = summarize
+// NewEventMapper builds a mapper that summarizes tool arguments with the
+// provided per-tool closures. Unknown tools get an empty argument summary.
+func NewEventMapper(summaries map[string]func(map[string]any) string) *EventMapper {
+	copied := make(map[string]func(map[string]any) string, len(summaries))
+	for name, fn := range summaries {
+		copied[name] = fn
 	}
-	return &eventMapper{
-		summarizeArgs: summaries,
+	return &EventMapper{
+		summarizeArgs: copied,
 		callStarted:   make(map[string]time.Time),
 		now:           time.Now,
 	}
 }
 
-// mapEvent returns the normalized events for one ADK event, in part order.
-func (m *eventMapper) mapEvent(ev *session.Event) []report.LoopEvent {
+// MapEvent returns the normalized events for one ADK event, in part order.
+func (m *EventMapper) MapEvent(ev *session.Event) []Event {
 	if ev == nil {
 		return nil
 	}
@@ -67,7 +79,7 @@ func (m *eventMapper) mapEvent(ev *session.Event) []report.LoopEvent {
 	// Only model-authored content can be page text; function-response events
 	// use the user role and must never leak their payload as text.
 	modelTurn := ev.Content.Role == "" || ev.Content.Role == genai.RoleModel
-	var out []report.LoopEvent
+	var out []Event
 	for _, part := range ev.Content.Parts {
 		if part == nil {
 			continue
@@ -86,8 +98,8 @@ func (m *eventMapper) mapEvent(ev *session.Event) []report.LoopEvent {
 			call := part.FunctionCall
 			key := callKey(call.ID, call.Name)
 			m.callStarted[key] = m.now()
-			out = append(out, report.LoopEvent{
-				Kind:        report.LoopToolCall,
+			out = append(out, Event{
+				Kind:        EventToolCall,
 				ToolName:    call.Name,
 				CallID:      call.ID,
 				ArgsSummary: m.summarize(call.Name, call.Args),
@@ -106,13 +118,13 @@ func (m *eventMapper) mapEvent(ev *session.Event) []report.LoopEvent {
 		}
 		if ev.Partial {
 			m.sawPartialText = true
-			out = append(out, report.LoopEvent{Kind: report.LoopTextDelta, Text: part.Text})
+			out = append(out, Event{Kind: EventTextDelta, Text: part.Text})
 			continue
 		}
 		// The final response repeats what the partial deltas already carried.
 		// Emit it only for a turn that streamed nothing.
 		if !m.sawPartialText {
-			out = append(out, report.LoopEvent{Kind: report.LoopTextDelta, Text: part.Text})
+			out = append(out, Event{Kind: EventTextDelta, Text: part.Text})
 		}
 	}
 	if !ev.Partial {
@@ -122,12 +134,12 @@ func (m *eventMapper) mapEvent(ev *session.Event) []report.LoopEvent {
 }
 
 // mapFunctionResponse converts one tool result. The framework reports a tool
-// error to the model as an "error" entry; write_report's success carries a
-// human-readable "summary". Other successful reads get a neutral summary
+// error to the model as an "error" entry; a tool's success may carry a
+// human-readable "summary". Other successful calls get a neutral summary
 // instead of dumping their payload into the timeline.
-func (m *eventMapper) mapFunctionResponse(resp *genai.FunctionResponse) report.LoopEvent {
-	out := report.LoopEvent{
-		Kind:          report.LoopToolResult,
+func (m *EventMapper) mapFunctionResponse(resp *genai.FunctionResponse) Event {
+	out := Event{
+		Kind:          EventToolResult,
 		ToolName:      resp.Name,
 		CallID:        resp.ID,
 		ResultSummary: "完成",
@@ -153,13 +165,13 @@ func (m *eventMapper) mapFunctionResponse(resp *genai.FunctionResponse) report.L
 	return out
 }
 
-// summarize renders a tool call's argument summary, falling back to the
-// report package's generic summarizer for a call whose tool was not declared.
-func (m *eventMapper) summarize(name string, args map[string]any) string {
+// summarize renders a tool call's argument summary, or an empty summary for a
+// tool that was not declared.
+func (m *EventMapper) summarize(name string, args map[string]any) string {
 	if summarize, ok := m.summarizeArgs[name]; ok && summarize != nil {
 		return summarize(args)
 	}
-	return report.SummarizeToolArgs(name, args)
+	return ""
 }
 
 // callKey keys a tool call by id, falling back to its name when the provider
