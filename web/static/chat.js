@@ -251,6 +251,17 @@
     return "/api/chat/proposals/" + encodeURIComponent(proposalID) + "/" + action;
   }
 
+  function formatLocalClock(iso) {
+    if (!iso) return "";
+    var date = new Date(iso);
+    if (isNaN(date.getTime())) return "";
+    var hours = String(date.getHours());
+    var minutes = String(date.getMinutes());
+    if (hours.length < 2) hours = "0" + hours;
+    if (minutes.length < 2) minutes = "0" + minutes;
+    return hours + ":" + minutes;
+  }
+
   function updateProposalCard(ev, target) {
     if (!ev.proposal_id) return;
     var card = proposalCard(ev.proposal_id, target);
@@ -282,7 +293,8 @@
       actions.appendChild(cancelBtn);
     }
     if (ev.expires_at && proposalState === "pending") {
-      status.textContent = "等待确认（" + ev.expires_at + " 过期）";
+      var expiry = formatLocalClock(ev.expires_at);
+      status.textContent = expiry ? "等待确认（" + expiry + " 前确认）" : "等待确认";
     } else {
       var labels = {
         pending: "等待确认",
@@ -339,6 +351,8 @@
       note.className = "chat-message context-note";
       note.textContent = block.label || "";
       if (block.label) scope.appendChild(note);
+    } else if (block.type === "error") {
+      showError(block.message || "回答失败，请稍后重试。", !!block.retryable, block.run_id || "", scope);
     }
   }
 
@@ -356,7 +370,7 @@
     } else {
       blocks.forEach(function (b) {
         if (b.type === "text") renderBlock({ type: "text", text: b.text }, target);
-        else if (b.type === "tool" || b.type === "proposal" || b.type === "context") renderBlock(b, target);
+        else if (b.type === "tool" || b.type === "proposal" || b.type === "context" || b.type === "error") renderBlock(b, target);
       });
     }
     resetAssistantBubble();
@@ -396,7 +410,8 @@
     });
   }
 
-  function showError(message, retryable, runID) {
+  function showError(message, retryable, runID, target) {
+    var scope = target || messagesEl;
     var box = document.createElement("div");
     box.className = "chat-error";
     var text = document.createElement("span");
@@ -412,8 +427,8 @@
       });
       box.appendChild(retryBtn);
     }
-    messagesEl.appendChild(box);
-    messagesEl.scrollTop = messagesEl.scrollHeight;
+    scope.appendChild(box);
+    if (scope === messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
   }
 
   function retryRun(oldRunID) {

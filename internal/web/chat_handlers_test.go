@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"iter"
 	"net/http"
 	"net/http/httptest"
@@ -714,4 +715,80 @@ func TestChatLogoutInvalidatesPendingProposal(t *testing.T) {
 	if words, _ := tc.store.ListWords(ctx, tc.notebook.ID, "added"); len(words) != 0 {
 		t.Fatalf("logout executed write: %+v", words)
 	}
+}
+
+func TestChatFailedTurnHistoryExposesErrorBlock(t *testing.T) {
+	t.Run("model_error", func(t *testing.T) {
+		agent := &webScriptedAgent{run: func(ctx context.Context, req agentruntime.RunRequest, yield func(agentruntime.Event, error) bool) error {
+			return errors.New("upstream boom")
+		}}
+		tc := newChatTestClient(t, agent)
+		sent := decodeChatSend(t, tc.postChatJSON("/api/chat/messages", map[string]any{"text": "你好", "idempotency_key": "k1"}))
+		waitChatRun(t, tc, sent.RunID, store.ChatRunStatusFailed)
+		body := tc.get("/api/chat/sessions/" + sent.SessionID).Body.String()
+		var view struct {
+			Messages []struct {
+				Role   string           `json:"role"`
+				Status string           `json:"status"`
+				Blocks []map[string]any `json:"blocks"`
+			} `json:"messages"`
+		}
+		if err := json.Unmarshal([]byte(body), &view); err != nil {
+			t.Fatalf("decode view %s: %v", body, err)
+		}
+		last := view.Messages[len(view.Messages)-1]
+		if last.Role != "assistant" || last.Status != "error" || len(last.Blocks) == 0 {
+			t.Fatalf("assistant message = %+v", last)
+		}
+		var block map[string]any
+		for _, b := range last.Blocks {
+			if b["type"] == "error" {
+				block = b
+			}
+		}
+		if block == nil || block["code"] != "model_error" || block["retryable"] != true ||
+			block["run_id"] != sent.RunID || block["message"] != "AI 暂时没有响应，请稍后重试。" {
+			t.Fatalf("error block = %+v", block)
+		}
+	})
+
+	t.Run("recall_blocked", func(t *testing.T) {
+		agent := &webScriptedAgent{run: func(ctx context.Context, req agentruntime.RunRequest, yield func(agentruntime.Event, error) bool) error {
+			yield(agentruntime.Event{Kind: agentruntime.EventTextDelta, Text: "苹果。"}, nil)
+			return nil
+		}}
+		tc := newChatTestClient(t, agent)
+		w, err := tc.store.AddWord(context.Background(), tc.notebook.ID, store.Word{Word: "apple", Translation: "苹果"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tc.srv.recall.Start(tc.user.ID, tc.notebook.ID, store.RecallScope{Kind: store.ScopeAll}, 0, 1)
+		tc.srv.recall.SetLastWord(tc.user.ID, w.ID)
+		sent := decodeChatSend(t, tc.postChatJSON("/api/chat/messages", map[string]any{"text": "直接告诉我答案", "idempotency_key": "k1"}))
+		waitChatRun(t, tc, sent.RunID, store.ChatRunStatusFailed)
+		body := tc.get("/api/chat/sessions/" + sent.SessionID).Body.String()
+		var view struct {
+			Messages []struct {
+				Blocks []map[string]any `json:"blocks"`
+			} `json:"messages"`
+		}
+		if err := json.Unmarshal([]byte(body), &view); err != nil {
+			t.Fatalf("decode view %s: %v", body, err)
+		}
+		last := view.Messages[len(view.Messages)-1]
+		var block map[string]any
+		for _, b := range last.Blocks {
+			if b["type"] == "error" {
+				block = b
+			}
+		}
+		if block == nil || block["code"] != "output_blocked" || block["run_id"] != sent.RunID ||
+			!strings.Contains(fmt.Sprint(block["message"]), "先自己想一想") ||
+			strings.Contains(body, "苹果") || strings.Contains(fmt.Sprint(block["message"]), "苹果") {
+			t.Fatalf("recall blocked error block = %+v body=%s", block, body)
+		}
+		if retryable, _ := block["retryable"].(bool); retryable {
+			t.Fatalf("recall blocked failure must not be retryable: %+v", block)
+		}
+	})
 }

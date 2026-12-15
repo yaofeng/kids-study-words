@@ -179,3 +179,27 @@ func TestChatAssistantIconControlsAndInputActions(t *testing.T) {
 		}
 	}
 }
+
+func TestChatJSFailureHistoryAndExpiryFormat(t *testing.T) {
+	js, err := os.ReadFile("../../web/static/chat.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(js)
+	for _, want := range []string{
+		"function formatLocalClock(iso)",
+		"date.getHours()",
+		"date.getMinutes()",
+		" 前确认",
+		`block.type === "error"`,
+		`showError(block.message || "回答失败，请稍后重试。", !!block.retryable, block.run_id || "", scope)`,
+		`b.type === "tool" || b.type === "proposal" || b.type === "context" || b.type === "error"`,
+	} {
+		if !strings.Contains(src, want) {
+			t.Fatalf("chat.js missing %q", want)
+		}
+	}
+	if strings.Contains(src, `ev.expires_at + " 过期"`) {
+		t.Fatal("proposal expiry must not render the raw ISO string")
+	}
+}

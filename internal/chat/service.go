@@ -947,6 +947,14 @@ func (s *Service) finalize(ctx context.Context, ar *activeRun, runErr error) {
 		errorMessage = "AI 暂时没有响应，请稍后重试。"
 		retryable = true
 	}
+	if status == store.ChatRunStatusFailed {
+		// Persist the failure reason and retry metadata with the message so
+		// history reloads can restore the error notice and retry action.
+		ar.addBlock(Block{
+			Type: "error", Code: errorCode, Message: errorMessage,
+			Retryable: retryable, RunID: ar.runID,
+		})
+	}
 
 	cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	_ = s.store.InvalidateChatProposals(cleanupCtx, ar.userID, ar.runID, s.now())

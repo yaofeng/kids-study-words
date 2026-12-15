@@ -782,9 +782,16 @@ func (s *Store) MarkInterruptedChatRuns(ctx context.Context, now time.Time) (int
 			return 0, fmt.Errorf("next interrupted message seq: %w", err)
 		}
 		msgSeq := maxSeq + 1
+		blocks, err := json.Marshal([]map[string]any{{
+			"type": "error", "code": "interrupted", "message": "回复中断了，请重试。",
+			"retryable": true, "run_id": r.runID,
+		}})
+		if err != nil {
+			return 0, err
+		}
 		ins, err := tx.ExecContext(ctx,
-			`INSERT INTO chat_messages (session_id, seq, role, blocks_json, status, created_at) VALUES (?, ?, ?, '[]', ?, ?)`,
-			r.sessionID, msgSeq, ChatRoleAssistant, ChatMessageStatusError, formatTime(now))
+			`INSERT INTO chat_messages (session_id, seq, role, blocks_json, status, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			r.sessionID, msgSeq, ChatRoleAssistant, string(blocks), ChatMessageStatusError, formatTime(now))
 		if err != nil {
 			return 0, fmt.Errorf("insert interrupted assistant message: %w", err)
 		}

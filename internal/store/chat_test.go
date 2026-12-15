@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -558,6 +559,15 @@ func TestMarkInterruptedChatRunsWritesTerminalEventAndMessage(t *testing.T) {
 	if err != nil || len(page.Messages) != 2 || page.Messages[1].Role != ChatRoleAssistant ||
 		page.Messages[1].Status != ChatMessageStatusError {
 		t.Fatalf("messages after interrupt = %+v err=%v", page, err)
+	}
+	var blocks []map[string]any
+	if err := json.Unmarshal(page.Messages[1].Blocks, &blocks); err != nil || len(blocks) != 1 {
+		t.Fatalf("interrupted blocks = %s err=%v", page.Messages[1].Blocks, err)
+	}
+	if blocks[0]["type"] != "error" || blocks[0]["code"] != "interrupted" ||
+		blocks[0]["retryable"] != true || blocks[0]["run_id"] != run.Run.RunID ||
+		blocks[0]["message"] != "回复中断了，请重试。" {
+		t.Fatalf("interrupted error block = %+v", blocks[0])
 	}
 	events, err := st.ListChatRunEvents(ctx, u1.ID, run.Run.RunID, 0)
 	if err != nil || len(events) < 2 {
