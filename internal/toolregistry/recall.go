@@ -1,4 +1,4 @@
-package mcpserver
+package toolregistry
 
 import (
 	"context"
@@ -6,8 +6,6 @@ import (
 	"log/slog"
 	"strings"
 	"time"
-
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/yaofeng/kids-study-words/internal/store"
 )
@@ -80,8 +78,6 @@ func parseTimeBound(raw string, loc *time.Location, endOfDay bool) (*time.Time, 
 	}
 	if t, err := time.ParseInLocation("2006-01-02", raw, loc); err == nil {
 		if endOfDay {
-			// AddDate advances by one local calendar day, so the bound stays at
-			// the next local midnight across DST transitions.
 			t = t.AddDate(0, 0, 1).Add(-time.Nanosecond)
 		}
 		u := t.UTC()
@@ -95,85 +91,90 @@ func parseTimeBound(raw string, loc *time.Location, endOfDay bool) (*time.Time, 
 	return &u, nil
 }
 
-// registerRecallTools registers the recall log tools for one account.
-func registerRecallTools(s *mcp.Server, cfg Config, userID int64) {
-	mcp.AddTool(s, &mcp.Tool{
-		Name: "query_recall_logs",
-		Description: "查询原始回忆记录（每次答题一条），不做任何分析或汇总；需要统计时请取回记录后自行计算。" +
-			"from/to 接受 YYYY-MM-DD（按服务器时区解释，to 包含当天整天）或 RFC3339；" +
-			"known 省略表示认识与不认识都要；group_id 按单词当前所属分组成员过滤；" +
-			"复习次数上下限填 0 或省略表示不限制；" +
-			"reviewed_at 始终以 UTC 返回。默认按 reviewed_at 与 id 倒序，默认每页 200 条、最多 1000 条。",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in QueryRecallLogsInput) (*mcp.CallToolResult, QueryRecallLogsOutput, error) {
-		from, err := parseTimeBound(in.From, cfg.Location, false)
-		if err != nil {
-			return nil, QueryRecallLogsOutput{}, err
-		}
-		to, err := parseTimeBound(in.To, cfg.Location, true)
-		if err != nil {
-			return nil, QueryRecallLogsOutput{}, err
-		}
-		if from != nil && to != nil && from.After(*to) {
-			return nil, QueryRecallLogsOutput{}, fmt.Errorf("起始时间不能晚于结束时间")
-		}
+func recallTools(cfg Config) []Tool {
+	return []Tool{
+		newTypedTool(typedSpec[QueryRecallLogsInput, QueryRecallLogsOutput]{
+			Name: "query_recall_logs",
+			Description: "查询原始回忆记录（每次答题一条），不做任何分析或汇总；需要统计时请取回记录后自行计算。" +
+				"from/to 接受 YYYY-MM-DD（按服务器时区解释，to 包含当天整天）或 RFC3339；" +
+				"known 省略表示认识与不认识都要；group_id 按单词当前所属分组成员过滤；" +
+				"复习次数上下限填 0 或省略表示不限制；" +
+				"reviewed_at 始终以 UTC 返回。默认按 reviewed_at 与 id 倒序，默认每页 200 条、最多 1000 条。",
+			Access:        AccessRead,
+			ProgressLabel: "正在查看学习记录",
+			ResultLabel:   "已查看学习记录",
+			Run: func(ctx context.Context, userID int64, in QueryRecallLogsInput) (QueryRecallLogsOutput, error) {
+				from, err := parseTimeBound(in.From, cfg.Location, false)
+				if err != nil {
+					return QueryRecallLogsOutput{}, err
+				}
+				to, err := parseTimeBound(in.To, cfg.Location, true)
+				if err != nil {
+					return QueryRecallLogsOutput{}, err
+				}
+				if from != nil && to != nil && from.After(*to) {
+					return QueryRecallLogsOutput{}, fmt.Errorf("起始时间不能晚于结束时间")
+				}
 
-		if in.NotebookID != 0 {
-			if _, err := loadMCPNotebook(ctx, cfg, userID, in.NotebookID); err != nil {
-				return nil, QueryRecallLogsOutput{}, err
-			}
-		}
-		if in.GroupID != 0 {
-			if _, err := loadMCPGroup(ctx, cfg, userID, in.GroupID); err != nil {
-				return nil, QueryRecallLogsOutput{}, err
-			}
-		}
+				if in.NotebookID != 0 {
+					if _, err := loadNotebook(ctx, cfg, userID, in.NotebookID); err != nil {
+						return QueryRecallLogsOutput{}, err
+					}
+				}
+				if in.GroupID != 0 {
+					if _, err := loadGroup(ctx, cfg, userID, in.GroupID); err != nil {
+						return QueryRecallLogsOutput{}, err
+					}
+				}
 
-		filter := store.RecallLogFilter{
-			From:           from,
-			To:             to,
-			Word:           in.Word,
-			NotebookID:     optionalID(in.NotebookID),
-			GroupID:        optionalID(in.GroupID),
-			Known:          in.Known,
-			Ascending:      false,
-			Limit:          clampRecallLimit(in.Limit),
-			Offset:         clampRecallOffset(in.Offset),
-			ReviewCountMin: optionalCount(in.ReviewCountMin),
-			ReviewCountMax: optionalCount(in.ReviewCountMax),
-		}
-		if err := applyRecallBounds(&filter, in); err != nil {
-			return nil, QueryRecallLogsOutput{}, err
-		}
+				filter := store.RecallLogFilter{
+					From:           from,
+					To:             to,
+					Word:           in.Word,
+					NotebookID:     optionalID(in.NotebookID),
+					GroupID:        optionalID(in.GroupID),
+					Known:          in.Known,
+					Ascending:      false,
+					Limit:          clampRecallLimit(in.Limit),
+					Offset:         clampRecallOffset(in.Offset),
+					ReviewCountMin: optionalCount(in.ReviewCountMin),
+					ReviewCountMax: optionalCount(in.ReviewCountMax),
+				}
+				if err := applyRecallBounds(&filter, in); err != nil {
+					return QueryRecallLogsOutput{}, err
+				}
 
-		order := strings.ToLower(strings.TrimSpace(in.Order))
-		switch order {
-		case "", "desc":
-		case "asc":
-			filter.Ascending = true
-		default:
-			return nil, QueryRecallLogsOutput{}, fmt.Errorf("排序方式只能是 desc 或 asc")
-		}
+				order := strings.ToLower(strings.TrimSpace(in.Order))
+				switch order {
+				case "", "desc":
+				case "asc":
+					filter.Ascending = true
+				default:
+					return QueryRecallLogsOutput{}, fmt.Errorf("排序方式只能是 desc 或 asc")
+				}
 
-		logs, total, err := cfg.Store.QueryRecallLogs(ctx, userID, filter)
-		if err != nil {
-			slog.Error("query_recall_logs", "user_id", userID, "err", err)
-			return nil, QueryRecallLogsOutput{}, fmt.Errorf("查询回忆记录失败，请稍后重试")
-		}
+				logs, total, err := cfg.Store.QueryRecallLogs(ctx, userID, filter)
+				if err != nil {
+					slog.Error("query_recall_logs", "user_id", userID, "err", err)
+					return QueryRecallLogsOutput{}, fmt.Errorf("查询回忆记录失败，请稍后重试")
+				}
 
-		out := QueryRecallLogsOutput{
-			Logs:     make([]RecallLogRow, 0, len(logs)),
-			Total:    total,
-			Returned: len(logs),
-		}
-		for _, l := range logs {
-			out.Logs = append(out.Logs, recallLogRow(l))
-		}
-		out.HasMore = filter.Offset+len(logs) < total
-		if out.HasMore {
-			out.NextOffset = filter.Offset + len(logs)
-		}
-		return nil, out, nil
-	})
+				out := QueryRecallLogsOutput{
+					Logs:     make([]RecallLogRow, 0, len(logs)),
+					Total:    total,
+					Returned: len(logs),
+				}
+				for _, l := range logs {
+					out.Logs = append(out.Logs, recallLogRow(l))
+				}
+				out.HasMore = filter.Offset+len(logs) < total
+				if out.HasMore {
+					out.NextOffset = filter.Offset + len(logs)
+				}
+				return out, nil
+			},
+		}),
+	}
 }
 
 // optionalID converts the zero "not set" convention to a filter pointer.

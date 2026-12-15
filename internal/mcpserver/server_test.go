@@ -3,11 +3,13 @@ package mcpserver
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/yaofeng/kids-study-words/internal/store"
+	"github.com/yaofeng/kids-study-words/internal/toolregistry"
 )
 
 func TestMCPListNotebooks(t *testing.T) {
@@ -105,4 +107,22 @@ func postMCPStatus(t *testing.T, url, token string) int {
 	}
 	defer resp.Body.Close()
 	return resp.StatusCode
+}
+
+func TestMCPExposesAllRegistryTools(t *testing.T) {
+	env := newTestEnv(t)
+	res, err := env.Session.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tool := range res.Tools {
+		names = append(names, tool.Name)
+	}
+	slices.Sort(names)
+	want := append([]string(nil), toolregistry.New(toolregistry.Config{Store: env.Store, Dict: env.Dict}).Names()...)
+	slices.Sort(want)
+	if !slices.Equal(names, want) || len(names) != 14 {
+		t.Fatalf("mcp tools=%v registry=%v", names, want)
+	}
 }

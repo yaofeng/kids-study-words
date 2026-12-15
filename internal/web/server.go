@@ -17,6 +17,7 @@ import (
 	"github.com/yaofeng/kids-study-words/internal/mcpserver"
 	"github.com/yaofeng/kids-study-words/internal/recall"
 	"github.com/yaofeng/kids-study-words/internal/store"
+	"github.com/yaofeng/kids-study-words/internal/toolregistry"
 	assets "github.com/yaofeng/kids-study-words/web"
 )
 
@@ -45,6 +46,7 @@ type Options struct {
 	Version      string
 	CookieSecure bool
 	Now          func() time.Time
+	Tools        *toolregistry.Set
 }
 
 // Server owns routing, rendering, and authentication state.
@@ -109,12 +111,19 @@ func New(opts Options) (*Server, error) {
 		heartbeatInterval: 15 * time.Second,
 	}
 	s.renderer = newRenderer(tmplFS, s.templateFuncs())
+	tools := opts.Tools
+	if tools == nil {
+		tools = toolregistry.New(toolregistry.Config{
+			Store: opts.Store, Dict: opts.Dict, Location: opts.Location, Now: opts.Now,
+		})
+	}
 	s.mcp = mcpserver.NewHandler(mcpserver.Config{
 		Store:    opts.Store,
 		Dict:     opts.Dict,
 		Location: opts.Location,
 		Version:  opts.Version,
 		Now:      opts.Now,
+		Tools:    tools,
 	})
 
 	mux := s.routes(staticFS)
