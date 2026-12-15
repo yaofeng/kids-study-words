@@ -34,7 +34,15 @@ func (a *scriptedAgent) Run(ctx context.Context, req agentruntime.RunRequest) it
 			yield(agentruntime.Event{Kind: agentruntime.EventTextDelta, Text: "好的"}, nil)
 			return
 		}
-		if err := a.run(ctx, req, yield); err != nil {
+		stopped := false
+		wrapped := func(ev agentruntime.Event, err error) bool {
+			if !yield(ev, err) {
+				stopped = true
+				return false
+			}
+			return true
+		}
+		if err := a.run(ctx, req, wrapped); err != nil && !stopped {
 			yield(agentruntime.Event{}, err)
 		}
 	}

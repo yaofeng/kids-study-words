@@ -40,7 +40,15 @@ func (a *webScriptedAgent) Run(ctx context.Context, req agentruntime.RunRequest)
 			yield(agentruntime.Event{Kind: agentruntime.EventTextDelta, Text: "好的"}, nil)
 			return
 		}
-		if err := run(ctx, req, yield); err != nil {
+		stopped := false
+		wrapped := func(ev agentruntime.Event, err error) bool {
+			if !yield(ev, err) {
+				stopped = true
+				return false
+			}
+			return true
+		}
+		if err := run(ctx, req, wrapped); err != nil && !stopped {
 			yield(agentruntime.Event{}, err)
 		}
 	}
@@ -354,8 +362,8 @@ func TestChatCrossDeviceSameAccount(t *testing.T) {
 
 func TestChatSSEReplayAfterAndOwnership(t *testing.T) {
 	agent := &webScriptedAgent{run: func(ctx context.Context, req agentruntime.RunRequest, yield func(agentruntime.Event, error) bool) error {
-		yield(agentruntime.Event{Kind: agentruntime.EventTextDelta, Text: "第一段"}, nil)
-		yield(agentruntime.Event{Kind: agentruntime.EventTextDelta, Text: "第二段"}, nil)
+		yield(agentruntime.Event{Kind: agentruntime.EventTextDelta, Text: "第一段。"}, nil)
+		yield(agentruntime.Event{Kind: agentruntime.EventTextDelta, Text: "第二段。"}, nil)
 		return nil
 	}}
 	tc := newChatTestClient(t, agent)

@@ -545,13 +545,52 @@ func (s *Service) execute(ctx context.Context, ar *activeRun) {
 		s.finalize(ctx, ar, retryErr)
 		return
 	}
-	tools := s.toolSpecs(ctx, ar, phase, effectiveInput, history, budget, retryResults)
+
+	conversation := make([]agentruntime.Message, 0, len(history)+1)
+	conversation = append(conversation, history...)
+	conversation = append(conversation, agentruntime.Message{Role: "user", Text: effectiveInput})
+
+	clarifyOnly := false
+	if s.topics != nil {
+		decision, err := s.topics.CheckInput(ctx, budget, conversation, effectiveInput)
+		if err != nil {
+			if errors.Is(err, agentruntime.ErrBudgetExceeded) {
+				ar.setFailure("agent_budget_exceeded", "这次回答步骤太多了，请换个简短的问题再试试。", true)
+			} else {
+				ar.setFailure("topic_check_failed", "检查暂时不可用，请稍后重试。", true)
+			}
+			s.finalize(ctx, ar, err)
+			return
+		}
+		switch {
+		case decision.Verdict == InputOffTopic ||
+			(decision.Verdict == InputMixed && strings.TrimSpace(decision.LearningPart) == ""):
+			guidance := strings.TrimSpace(decision.Guidance)
+			if guidance == "" {
+				guidance = "我们先一起来练英语吧，比如单词、例句或语法都可以。"
+			}
+			ar.appendText(guidance)
+			ar.emit(ctx, Event{Type: EventTextDelta, Text: guidance})
+			s.finalize(ctx, ar, nil)
+			return
+		case decision.Verdict == InputUnclear:
+			clarifyOnly = true
+		case decision.Verdict == InputMixed:
+			effectiveInput = decision.LearningPart
+		}
+	}
+
+	var tools []agentruntime.ToolSpec
+	if !clarifyOnly {
+		tools = s.toolSpecs(ctx, ar, phase, effectiveInput, history, budget, retryResults)
+	}
 
 	promptParams := PromptParams{
-		Phase:    phase,
-		Context:  resolved,
-		History:  history,
-		UserText: effectiveInput,
+		Phase:       phase,
+		Context:     resolved,
+		ClarifyOnly: clarifyOnly,
+		History:     history,
+		UserText:    effectiveInput,
 	}
 	req := agentruntime.RunRequest{
 		UserID:      fmt.Sprintf("%d", ar.userID),
@@ -564,19 +603,103 @@ func (s *Service) execute(ctx context.Context, ar *activeRun) {
 		Budget:      budget,
 	}
 
+	gate := NewOutputGate(60)
+	recent := ""
+	process := func(candidates []string) bool {
+		for _, candidate := range candidates {
+			if candidate == "" {
+				continue
+			}
+			curPhase := s.phaseFor(ctx, ar.userID)
+			if curPhase.RecallUnrevealed && curPhase.Word != nil {
+				gate.SetHiddenAnswer(translationLines(curPhase.Word.Translation))
+				if !gate.CheckLocal(candidate) {
+					ar.setFailure("output_blocked", "先自己想一想这个词的意思吧，等你想好我们再一起看答案。", false)
+					if ar.cancel != nil {
+						ar.cancel()
+					}
+					return false
+				}
+			} else {
+				gate.SetHiddenAnswer(nil)
+			}
+			if s.topics != nil {
+				allowed, err := s.topics.CheckOutput(ctx, budget, conversation, recent+candidate, curPhase)
+				if err != nil {
+					if errors.Is(err, agentruntime.ErrBudgetExceeded) {
+						ar.setFailure("agent_budget_exceeded", "这次回答步骤太多了，请换个简短的问题再试试。", true)
+					} else {
+						ar.setFailure("topic_check_failed", "检查暂时不可用，请稍后重试。", true)
+					}
+					if ar.cancel != nil {
+						ar.cancel()
+					}
+					return false
+				}
+				if !allowed {
+					msg := "我们只聊英语学习相关内容哦，回到单词和练习上吧。"
+					if curPhase.RecallUnrevealed {
+						msg = "先自己想一想这个词的意思吧，等你想好我们再一起看答案。"
+					}
+					ar.setFailure("output_blocked", msg, false)
+					if ar.cancel != nil {
+						ar.cancel()
+					}
+					return false
+				}
+			}
+			ar.appendText(candidate)
+			ar.emit(ctx, Event{Type: EventTextDelta, Text: candidate})
+			gate.MarkEmitted(candidate)
+			recent = tailRunes(recent+candidate, 200)
+		}
+		return true
+	}
+
 	var runErr error
+	stopped := false
 	for ev, err := range s.agent.Run(ctx, req) {
 		if err != nil {
 			runErr = err
 			break
 		}
 		if ev.Kind == agentruntime.EventTextDelta && ev.Text != "" {
-			ar.appendText(ev.Text)
-			ar.emit(ctx, Event{Type: EventTextDelta, Text: ev.Text})
+			if !process(gate.Push(ev.Text)) {
+				stopped = true
+				break
+			}
 		}
 	}
+	if !stopped {
+		code, _, _ := ar.failure()
+		if code == "" {
+			if runErr == nil && ctx.Err() == nil {
+				if !process(gate.Flush()) {
+					stopped = true
+				}
+			} else {
+				// Preserve buffered partial text in the persisted message when
+				// the run is canceled or fails; do not push unchecked text to the
+				// live stream.
+				for _, seg := range gate.Flush() {
+					if seg != "" {
+						ar.appendText(seg)
+					}
+				}
+			}
+		}
+	}
+	_ = stopped
 
 	s.finalize(ctx, ar, runErr)
+}
+
+func tailRunes(s string, n int) string {
+	runes := []rune(s)
+	if len(runes) <= n {
+		return s
+	}
+	return string(runes[len(runes)-n:])
 }
 
 func (s *Service) loadHistory(ctx context.Context, userID int64, sessionID string, beforeSeq int64) []agentruntime.Message {
@@ -639,14 +762,13 @@ func (s *Service) toolSpecs(ctx context.Context, ar *activeRun, phase Phase, eff
 	if s.tools == nil || phase.RecallUnrevealed {
 		return nil
 	}
-	_ = ctx
-	_ = effectiveInput
-	_ = history
-	_ = budget
+	conversation := make([]agentruntime.Message, 0, len(history)+1)
+	conversation = append(conversation, history...)
+	conversation = append(conversation, agentruntime.Message{Role: "user", Text: effectiveInput})
 	var specs []agentruntime.ToolSpec
 	for _, tool := range s.tools.All() {
 		if tool.Access != toolregistry.AccessRead {
-			specs = append(specs, s.writeToolSpec(tool, ar, retryResults))
+			specs = append(specs, s.writeToolSpec(tool, ar, retryResults, budget, conversation, effectiveInput))
 			continue
 		}
 		tool := tool
@@ -658,6 +780,10 @@ func (s *Service) toolSpecs(ctx context.Context, ar *activeRun, phase Phase, eff
 				raw, err := json.Marshal(args)
 				if err != nil {
 					return nil, fmt.Errorf("参数格式不对")
+				}
+				if err := s.checkToolTopic(tctx, ar, budget, conversation, effectiveInput, tool.Name, string(raw)); err != nil {
+					ar.emit(tctx, Event{Type: EventToolStatus, Tool: tool.Name, Label: "操作没有成功", State: "failed", OK: boolPtr(false)})
+					return nil, err
 				}
 				input, err := tool.Decode(raw)
 				if err != nil {
@@ -679,6 +805,26 @@ func (s *Service) toolSpecs(ctx context.Context, ar *activeRun, phase Phase, eff
 		})
 	}
 	return specs
+}
+
+var errToolPurposeDenied = errors.New("这个操作和英语学习无关，不能执行。")
+
+func (s *Service) checkToolTopic(tctx context.Context, ar *activeRun, budget *agentruntime.CallBudget, conversation []agentruntime.Message, effectiveInput, toolName, argsJSON string) error {
+	if s.topics == nil {
+		return nil
+	}
+	allowed, err := s.topics.CheckTool(tctx, budget, conversation, effectiveInput, toolName, argsJSON)
+	if err != nil {
+		ar.setFailure("topic_check_failed", "检查暂时不可用，请稍后重试。", true)
+		if ar.cancel != nil {
+			ar.cancel()
+		}
+		return err
+	}
+	if !allowed {
+		return errToolPurposeDenied
+	}
+	return nil
 }
 
 func (s *Service) finalize(ctx context.Context, ar *activeRun, runErr error) {

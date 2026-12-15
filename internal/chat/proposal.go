@@ -254,7 +254,7 @@ func storedProposalResult(p store.ChatProposal) any {
 	return out
 }
 
-func (s *Service) writeToolSpec(tool toolregistry.Tool, ar *activeRun, retryResults map[string]store.ChatProposal) agentruntime.ToolSpec {
+func (s *Service) writeToolSpec(tool toolregistry.Tool, ar *activeRun, retryResults map[string]store.ChatProposal, budget *agentruntime.CallBudget, conversation []agentruntime.Message, effectiveInput string) agentruntime.ToolSpec {
 	return agentruntime.ToolSpec{
 		Name:        tool.Name,
 		Description: tool.Description,
@@ -263,6 +263,10 @@ func (s *Service) writeToolSpec(tool toolregistry.Tool, ar *activeRun, retryResu
 			raw, err := json.Marshal(args)
 			if err != nil {
 				return nil, fmt.Errorf("参数格式不对")
+			}
+			if err := s.checkToolTopic(tctx, ar, budget, conversation, effectiveInput, tool.Name, string(raw)); err != nil {
+				ar.emit(tctx, Event{Type: EventToolStatus, Tool: tool.Name, Label: "操作没有成功", State: "failed", OK: boolPtr(false)})
+				return nil, err
 			}
 			input, err := tool.Decode(raw)
 			if err != nil {
