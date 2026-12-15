@@ -99,11 +99,7 @@ func TestWriteOperationRequiresConfirmation(t *testing.T) {
 	if toolErr != nil || toolOut == nil {
 		t.Fatalf("tool result = %v err=%v", toolOut, toolErr)
 	}
-	events, _, cancel, err := f.svc.Subscribe(context.Background(), f.user.ID, res.SessionID, res.RunID, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cancel()
+	events := collectEventsForRecall(t, f, res)
 	sawExecuted := false
 	for _, ev := range events {
 		if ev.Type == EventProposal && ev.ProposalStatus == store.ChatProposalStatusExecuted {

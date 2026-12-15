@@ -510,3 +510,22 @@ func TestRecallRevealMarksServerPhase(t *testing.T) {
 		t.Fatal("next card must hide again")
 	}
 }
+
+func TestRecallInvalidAnswerDoesNotRevealPhase(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	apple := tc.seedWord(tc.notebook.ID, "apple", "n. 苹果")
+	tc.postForm(fmt.Sprintf("/recall/%d/start", tc.notebook.ID), url.Values{"scope": {"all"}, "mode": {"1"}})
+	tc.get(fmt.Sprintf("/recall/%d", tc.notebook.ID))
+	if snap := tc.srv.recall.Snapshot(tc.user.ID); snap.LastWordID != apple.ID || snap.Revealed {
+		t.Fatalf("initial snapshot = %+v", snap)
+	}
+	resp := tc.postForm(fmt.Sprintf("/recall/%d/answer", tc.notebook.ID), url.Values{
+		"word_id": {"999999"}, "known": {"1"},
+	})
+	if resp.Code == http.StatusOK {
+		t.Fatalf("invalid answer unexpectedly succeeded: %s", resp.Body)
+	}
+	if snap := tc.srv.recall.Snapshot(tc.user.ID); snap.Revealed {
+		t.Fatalf("failed answer must not reveal the card: %+v", snap)
+	}
+}

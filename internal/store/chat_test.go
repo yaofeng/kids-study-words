@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -534,5 +535,36 @@ func TestMarkInterruptedChatRunsAndDeleteCascade(t *testing.T) {
 	}
 	if _, _, err := st.UserWordByID(ctx, u1.ID, 999999); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing UserWordByID = %v", err)
+	}
+}
+
+func TestMarkInterruptedChatRunsWritesTerminalEventAndMessage(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	u1, _, err := st.CreateFirstUser(ctx, "parent", "hash", "默认生词本")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC)
+	run := startTestChat(t, st, u1.ID, "", "问题", "k1", "auth-a", "m", now)
+	if err := st.AppendChatRunEvent(ctx, u1.ID, run.Run.RunID, 1, []byte(`{"seq":1,"type":"text_delta","text":"半句"}`), now); err != nil {
+		t.Fatal(err)
+	}
+	later := now.Add(time.Minute)
+	if _, err := st.MarkInterruptedChatRuns(ctx, later); err != nil {
+		t.Fatal(err)
+	}
+	page, err := st.ListChatMessages(ctx, u1.ID, run.Session.ID, 0, 50)
+	if err != nil || len(page.Messages) != 2 || page.Messages[1].Role != ChatRoleAssistant ||
+		page.Messages[1].Status != ChatMessageStatusError {
+		t.Fatalf("messages after interrupt = %+v err=%v", page, err)
+	}
+	events, err := st.ListChatRunEvents(ctx, u1.ID, run.Run.RunID, 0)
+	if err != nil || len(events) < 2 {
+		t.Fatalf("events after interrupt = %+v err=%v", events, err)
+	}
+	last := events[len(events)-1]
+	if !strings.Contains(string(last.Payload), `"type":"error"`) || !strings.Contains(string(last.Payload), `"retryable":true`) {
+		t.Fatalf("terminal event = %s", last.Payload)
 	}
 }

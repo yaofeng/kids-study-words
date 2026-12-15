@@ -670,3 +670,48 @@ func TestChatProposalConfirmAndCancelEndpoints(t *testing.T) {
 		t.Fatalf("canceled round removed word: %+v err=%v", words, err)
 	}
 }
+
+func TestChatLogoutInvalidatesPendingProposal(t *testing.T) {
+	agent := &webScriptedAgent{run: func(ctx context.Context, req agentruntime.RunRequest, yield func(agentruntime.Event, error) bool) error {
+		var tool agentruntime.ToolSpec
+		for _, candidate := range req.Tools {
+			if candidate.Name == "add_word" {
+				tool = candidate
+			}
+		}
+		if tool.Name == "" {
+			return errors.New("add_word missing")
+		}
+		if _, err := tool.Invoke(ctx, map[string]any{"notebook_id": float64(1), "word": "apple"}); err != nil {
+			yield(agentruntime.Event{Kind: agentruntime.EventTextDelta, Text: "已取消。"}, nil)
+			return nil
+		}
+		return nil
+	}}
+	tc := newChatTestClientWithOptions(t, agent, func(o *Options) {
+		o.Dict = &fakeDict{entry: dict.Entry{Word: "apple", Translation: "苹果"}}
+	})
+	ctx := context.Background()
+	sent := decodeChatSend(t, tc.postChatJSON("/api/chat/messages", map[string]any{"text": "加 apple", "idempotency_key": "k1"}))
+	var proposalID string
+	waitForWeb(t, "pending proposal", func() bool {
+		props, err := tc.store.ListChatProposalsByRun(ctx, tc.user.ID, sent.RunID)
+		if err != nil || len(props) == 0 {
+			return false
+		}
+		proposalID = props[0].ID
+		return true
+	})
+	logout := tc.postForm("/logout", url.Values{})
+	if logout.Code != http.StatusSeeOther {
+		t.Fatalf("logout code=%d", logout.Code)
+	}
+	waitForWeb(t, "proposal invalidated on logout", func() bool {
+		p, err := tc.store.ChatProposalByID(ctx, tc.user.ID, proposalID)
+		return err == nil && p.Status == store.ChatProposalStatusInvalidated
+	})
+	waitChatRun(t, tc, sent.RunID, store.ChatRunStatusCanceled)
+	if words, _ := tc.store.ListWords(ctx, tc.notebook.ID, "added"); len(words) != 0 {
+		t.Fatalf("logout executed write: %+v", words)
+	}
+}

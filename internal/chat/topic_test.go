@@ -211,3 +211,21 @@ func TestOutputGateRecallLocalSecretOverlap(t *testing.T) {
 		t.Fatal("cleared secret still blocks")
 	}
 }
+
+func TestOutputGateMatchesRealDictionaryTranslations(t *testing.T) {
+	g := NewOutputGate(60)
+	g.SetHiddenAnswer(translationLines("n. 苹果\n[计] 计算机辅助教育"))
+	if g.CheckLocal("这个单词的意思是苹果。") {
+		t.Fatal("n. 苹果 translation must match plain 苹果 output")
+	}
+	if g.CheckLocal("它是计算机辅助教育。") {
+		t.Fatal("bracketed dictionary line must match its Chinese meaning")
+	}
+	if !g.CheckLocal("这是一个完全无关的句子。") {
+		t.Fatal("unrelated sentence blocked")
+	}
+	g.SetHiddenAnswer(translationLines("n. 猫"))
+	if g.CheckLocal("答案是猫。") {
+		t.Fatal("single-character meaning with POS prefix must match")
+	}
+}

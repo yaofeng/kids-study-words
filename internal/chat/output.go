@@ -3,6 +3,8 @@ package chat
 import (
 	"strings"
 	"unicode"
+
+	"github.com/yaofeng/kids-study-words/internal/agentruntime"
 )
 
 // OutputGate buffers model text into sentence-ish segments and performs the
@@ -44,21 +46,102 @@ func isSegmentBoundary(r rune) bool {
 	return false
 }
 
+// secretPatterns extracts normalized match patterns from one translation
+// line. Besides the whole line it includes Chinese meaning runs so dictionary
+// prefixes like "n." or "[计]" do not hide the actual answer.
+func secretPatterns(line string) [][]rune {
+	var out [][]rune
+	seen := make(map[string]bool)
+	add := func(r []rune) {
+		if len(r) == 0 {
+			return
+		}
+		key := string(r)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, r)
+	}
+	add(normalizeForMatch(line))
+
+	var runs [][]rune
+	var cur []rune
+	hanTotal := 0
+	for _, r := range line {
+		if unicode.Is(unicode.Han, r) {
+			cur = append(cur, r)
+			hanTotal++
+			continue
+		}
+		if len(cur) > 0 {
+			runs = append(runs, cur)
+			cur = nil
+		}
+	}
+	if len(cur) > 0 {
+		runs = append(runs, cur)
+	}
+	for _, run := range runs {
+		if len(run) >= 2 || hanTotal == 1 {
+			add(run)
+		}
+	}
+	return out
+}
+
 // SetHiddenAnswer installs the secret lines for the active recall card. Pass
 // nil to clear.
 func (g *OutputGate) SetHiddenAnswer(lines []string) {
 	g.hidden = nil
 	g.hiddenMax = 0
+	seen := make(map[string]bool)
 	for _, line := range lines {
-		norm := normalizeForMatch(line)
-		if len(norm) == 0 {
-			continue
-		}
-		g.hidden = append(g.hidden, norm)
-		if len(norm) > g.hiddenMax {
-			g.hiddenMax = len(norm)
+		for _, norm := range secretPatterns(line) {
+			key := string(norm)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			g.hidden = append(g.hidden, norm)
+			if len(norm) > g.hiddenMax {
+				g.hiddenMax = len(norm)
+			}
 		}
 	}
+}
+
+// translationSecretPatterns returns all normalized secrets for a translation.
+func translationSecretPatterns(translation string) [][]rune {
+	var out [][]rune
+	for _, line := range translationLines(translation) {
+		out = append(out, secretPatterns(line)...)
+	}
+	return out
+}
+
+// filterRecallHistory drops prior messages that contain the current card's
+// translation so the unrevealed recall context never carries the answer.
+func filterRecallHistory(history []agentruntime.Message, translation string) []agentruntime.Message {
+	patterns := translationSecretPatterns(translation)
+	if len(patterns) == 0 {
+		return history
+	}
+	out := make([]agentruntime.Message, 0, len(history))
+	for _, msg := range history {
+		norm := normalizeForMatch(msg.Text)
+		leaked := false
+		for _, secret := range patterns {
+			if runesContains(norm, secret) {
+				leaked = true
+				break
+			}
+		}
+		if !leaked {
+			out = append(out, msg)
+		}
+	}
+	return out
 }
 
 // Push appends a delta and returns every complete candidate segment.

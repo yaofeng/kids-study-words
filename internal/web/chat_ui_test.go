@@ -95,3 +95,17 @@ func TestChatCSSContract(t *testing.T) {
 		}
 	}
 }
+
+func TestChatJSMessageAndProposalRenderingContracts(t *testing.T) {
+	js, err := os.ReadFile("../../web/static/chat.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(js)
+	if !strings.Contains(src, "ev.proposal_status || ev.status || \"pending\"") {
+		t.Fatal("historical proposal blocks must read the persisted status field")
+	}
+	if !strings.Contains(src, "(messages || []).forEach(function (msg) {\n      resetAssistantBubble();") {
+		t.Fatal("renderMessages must reset the assistant bubble between messages")
+	}
+}

@@ -753,11 +753,7 @@ func TestMessageBlocksAndEventsNeverContainRawToolPayload(t *testing.T) {
 	}
 	res := f.send("看看单词", "k1")
 	f.waitRunDone(res.RunID)
-	events, _, cancel, err := f.svc.Subscribe(context.Background(), f.user.ID, res.SessionID, res.RunID, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cancel()
+	events := collectEventsForRecall(t, f, res)
 	for _, ev := range events {
 		raw, _ := json.Marshal(ev)
 		for _, forbidden := range []string{"notebook_id", `"logs"`, "structuredContent"} {

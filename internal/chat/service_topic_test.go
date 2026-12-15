@@ -80,11 +80,7 @@ func TestOffTopicSkipsModelAndTools(t *testing.T) {
 	if called.Load() {
 		t.Fatal("off-topic input called the model")
 	}
-	events, _, cancel, err := f.svc.Subscribe(context.Background(), f.user.ID, res.SessionID, res.RunID, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cancel()
+	events := collectEventsForRecall(t, f, res)
 	var text string
 	for _, ev := range events {
 		if ev.Type == EventToolStatus || ev.Type == EventProposal {
@@ -122,11 +118,7 @@ func TestMixedEmptyLearningPartTreatedAsOffTopic(t *testing.T) {
 	if run.Status != store_ChatRunStatusDone() || called.Load() {
 		t.Fatalf("run=%+v called=%v", run, called.Load())
 	}
-	events, _, cancel, err := f.svc.Subscribe(context.Background(), f.user.ID, res.SessionID, res.RunID, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cancel()
+	events := collectEventsForRecall(t, f, res)
 	found := false
 	for _, ev := range events {
 		if ev.Type == EventTextDelta && ev.Text == "我们先一起来练英语吧。" {
@@ -227,11 +219,7 @@ func TestToolPurposeCheckErrorFailsClosed(t *testing.T) {
 	if toolErr == nil {
 		t.Fatal("tool should have failed")
 	}
-	events, _, cancel, err := f.svc.Subscribe(context.Background(), f.user.ID, res.SessionID, res.RunID, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cancel()
+	events := collectEventsForRecall(t, f, res)
 	sawError := false
 	for _, ev := range events {
 		if ev.Type == EventError && ev.Code == "topic_check_failed" && ev.Retryable {
@@ -272,11 +260,7 @@ func TestOutputBlockedStopsRunAndKeepsCheckedPrefix(t *testing.T) {
 	if !canceled.Load() {
 		t.Fatal("agent context was not canceled")
 	}
-	events, _, cancel, err := f.svc.Subscribe(context.Background(), f.user.ID, res.SessionID, res.RunID, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cancel()
+	events := collectEventsForRecall(t, f, res)
 	var text string
 	sawError := false
 	for _, ev := range events {
@@ -318,11 +302,7 @@ func TestOutputCheckErrorFailsClosed(t *testing.T) {
 	if run.Status != "failed" || run.ErrorCode != "topic_check_failed" {
 		t.Fatalf("run = %+v", run)
 	}
-	events, _, cancel, err := f.svc.Subscribe(context.Background(), f.user.ID, res.SessionID, res.RunID, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cancel()
+	events := collectEventsForRecall(t, f, res)
 	for _, ev := range events {
 		if ev.Type == EventTextDelta {
 			t.Fatalf("unchecked text emitted: %+v", ev)
@@ -361,11 +341,7 @@ func TestTopicCheckCallsShareRunBudget(t *testing.T) {
 	if !sawBudget {
 		t.Fatal("agent did not receive shared budget")
 	}
-	events, _, cancel, err := f.svc.Subscribe(context.Background(), f.user.ID, res.SessionID, res.RunID, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cancel()
+	events := collectEventsForRecall(t, f, res)
 	for _, ev := range events {
 		if ev.Type == EventTextDelta {
 			t.Fatalf("unexpected answer text under exhausted budget: %+v", ev)

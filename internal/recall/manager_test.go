@@ -235,3 +235,26 @@ func TestRecallRevealPhaseTransitions(t *testing.T) {
 		t.Fatal("reset failed")
 	}
 }
+
+func TestRecallRevealRequiresCurrentCardAndRollsBackUndo(t *testing.T) {
+	m := NewManager()
+	m.Start(9, 3, store.RecallScope{Kind: store.ScopeAll}, 0, 1)
+	m.SetLastWord(9, 42)
+	if _, err := m.Answer(9, 3, 43, true); err != nil {
+		t.Fatal(err)
+	}
+	if m.Snapshot(9).Revealed {
+		t.Fatal("answering a different word must not reveal the current card")
+	}
+	m.SetLastWord(9, 44)
+	if _, err := m.Answer(9, 3, 44, true); err != nil {
+		t.Fatal(err)
+	}
+	if !m.Snapshot(9).Revealed {
+		t.Fatal("answering the current card in mode 1 should reveal")
+	}
+	m.UndoAnswer(9, 44)
+	if m.Snapshot(9).Revealed {
+		t.Fatal("undoing a failed answer must restore unrevealed phase")
+	}
+}

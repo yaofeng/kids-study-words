@@ -495,6 +495,33 @@ func (s *Service) DeleteSession(ctx context.Context, userID int64, sessionID str
 	return s.store.DeleteChatSession(ctx, userID, sessionID, s.now())
 }
 
+// Logout cancels active runs started by one login session and invalidates its
+// unfinished write proposals.
+func (s *Service) Logout(ctx context.Context, userID int64, authSessionHash string) {
+	if authSessionHash == "" {
+		return
+	}
+	var toCancel []*activeRun
+	s.mu.Lock()
+	for _, ar := range s.runs {
+		if ar.userID == userID && ar.authSessionHash == authSessionHash {
+			toCancel = append(toCancel, ar)
+		}
+	}
+	s.mu.Unlock()
+	for _, ar := range toCancel {
+		ar.markCanceled()
+		if ar.cancel != nil {
+			ar.cancel()
+		}
+	}
+	if s.store != nil {
+		dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_ = s.store.InvalidateChatProposalsForAuthSession(dbCtx, userID, authSessionHash, s.now())
+		cancel()
+	}
+}
+
 // Run loads one run owned by userID and matching the session.
 func (s *Service) Run(ctx context.Context, userID int64, sessionID, runID string) (store.ChatRun, error) {
 	run, err := s.store.ChatRunByRunID(ctx, userID, runID)
@@ -542,6 +569,9 @@ func (s *Service) execute(ctx context.Context, ar *activeRun) {
 	}
 	history := s.loadHistory(ctx, ar.userID, ar.sessionID, userMessage.Seq)
 	phase := s.phaseFor(ctx, ar.userID)
+	if phase.RecallUnrevealed && phase.Word != nil {
+		history = filterRecallHistory(history, phase.Word.Translation)
+	}
 	budget := agentruntime.NewCallBudget(s.maxModelCalls)
 
 	retryResults, retryErr := s.retryResultMap(ctx, ar.userID, run)
@@ -684,13 +714,34 @@ func (s *Service) execute(ctx context.Context, ar *activeRun) {
 				}
 			} else {
 				// Preserve buffered partial text in the persisted message when
-				// the run is canceled or fails; do not push unchecked text to the
-				// live stream.
+				// the run is canceled or fails, but re-run the local secret
+				// check (and the topic gate when available) so unchecked text
+				// can never bypass the safety rules.
+				baseCtx, baseCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 				for _, seg := range gate.Flush() {
-					if seg != "" {
-						ar.appendText(seg)
+					if seg == "" {
+						continue
 					}
+					curPhase := s.phaseFor(baseCtx, ar.userID)
+					if curPhase.RecallUnrevealed && curPhase.Word != nil {
+						gate.SetHiddenAnswer(translationLines(curPhase.Word.Translation))
+						if !gate.CheckLocal(seg) {
+							continue
+						}
+					} else {
+						gate.SetHiddenAnswer(nil)
+					}
+					if s.topics != nil {
+						allowed, err := s.topics.CheckOutput(baseCtx, budget, conversation, recent+seg, curPhase)
+						if err != nil || !allowed {
+							continue
+						}
+					}
+					ar.appendText(seg)
+					gate.MarkEmitted(seg)
+					recent = tailRunes(recent+seg, 200)
 				}
+				baseCancel()
 			}
 		}
 	}

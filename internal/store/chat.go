@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -746,6 +747,74 @@ func (s *Store) MarkInterruptedChatRuns(ctx context.Context, now time.Time) (int
 		return 0, fmt.Errorf("begin: %w", err)
 	}
 	defer tx.Rollback()
+
+	type runningRun struct {
+		runID, sessionID string
+		userID           int64
+	}
+	rows, err := tx.QueryContext(ctx,
+		`SELECT run_id, session_id, user_id FROM chat_runs WHERE status = ? ORDER BY id`, ChatRunStatusRunning)
+	if err != nil {
+		return 0, fmt.Errorf("list running chat runs: %w", err)
+	}
+	var running []runningRun
+	for rows.Next() {
+		var r runningRun
+		if err := rows.Scan(&r.runID, &r.sessionID, &r.userID); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		running = append(running, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+
+	// Leave a terminal error event and an assistant error message behind so a
+	// reconnecting browser and history reload observe a consistent terminal
+	// state after a restart.
+	for _, r := range running {
+		var maxSeq int64
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COALESCE(MAX(seq), 0) FROM chat_messages WHERE session_id = ?`, r.sessionID).Scan(&maxSeq); err != nil {
+			return 0, fmt.Errorf("next interrupted message seq: %w", err)
+		}
+		msgSeq := maxSeq + 1
+		ins, err := tx.ExecContext(ctx,
+			`INSERT INTO chat_messages (session_id, seq, role, blocks_json, status, created_at) VALUES (?, ?, ?, '[]', ?, ?)`,
+			r.sessionID, msgSeq, ChatRoleAssistant, ChatMessageStatusError, formatTime(now))
+		if err != nil {
+			return 0, fmt.Errorf("insert interrupted assistant message: %w", err)
+		}
+		msgID, _ := ins.LastInsertId()
+
+		var maxEvent int64
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COALESCE(MAX(seq), 0) FROM chat_run_events WHERE run_id = ?`, r.runID).Scan(&maxEvent); err != nil {
+			return 0, fmt.Errorf("next interrupted event seq: %w", err)
+		}
+		evSeq := maxEvent + 1
+		payload, err := json.Marshal(map[string]any{
+			"seq": evSeq, "type": "error", "time": now.UTC().Format(time.RFC3339),
+			"code": "interrupted", "message": "回复中断了，请重试。", "retryable": true, "message_id": msgID,
+		})
+		if err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO chat_run_events (run_id, seq, payload_json, created_at) VALUES (?, ?, ?, ?)`,
+			r.runID, evSeq, string(payload), formatTime(now)); err != nil {
+			return 0, fmt.Errorf("insert interrupted terminal event: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE chat_sessions SET updated_at = ? WHERE id = ? AND user_id = ?`,
+			formatTime(now), r.sessionID, r.userID); err != nil {
+			return 0, fmt.Errorf("touch interrupted session: %w", err)
+		}
+	}
+
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE chat_proposals
 		SET status = CASE WHEN status = ? THEN ? ELSE ? END, decided_at = ?
@@ -770,6 +839,21 @@ func (s *Store) MarkInterruptedChatRuns(ctx context.Context, now time.Time) (int
 		return 0, fmt.Errorf("commit interrupted chat runs: %w", err)
 	}
 	return n, nil
+}
+
+// InvalidateChatProposalsForAuthSession invalidates every unfinished proposal
+// initiated by one login session (used on logout).
+func (s *Store) InvalidateChatProposalsForAuthSession(ctx context.Context, userID int64, authSessionHash string, now time.Time) error {
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE chat_proposals
+		SET status = CASE WHEN status = ? THEN ? ELSE ? END, decided_at = ?
+		WHERE user_id = ? AND auth_session_hash = ? AND status IN (?, ?, ?)`,
+		ChatProposalStatusExecuting, ChatProposalStatusUnknown, ChatProposalStatusInvalidated, formatTime(now),
+		userID, authSessionHash, ChatProposalStatusPending, ChatProposalStatusConfirmed, ChatProposalStatusExecuting)
+	if err != nil {
+		return fmt.Errorf("invalidate login session proposals: %w", err)
+	}
+	return nil
 }
 
 // AppendChatRunEvent appends one persisted SSE event owned by userID.

@@ -255,7 +255,7 @@
     if (ev.subject) subject.textContent = ev.subject;
     if (ev.change) change.textContent = ev.change;
     if (typeof ev.impact === "number") impact.textContent = "影响 " + ev.impact + " 项";
-    var proposalState = ev.proposal_status || "pending";
+    var proposalState = ev.proposal_status || ev.status || "pending";
     if (proposalState === "pending" && !actions.hasChildNodes()) {
       var confirmBtn = document.createElement("button");
       confirmBtn.type = "button";
@@ -339,6 +339,7 @@
     resetAssistantBubble();
     state.proposals = {};
     (messages || []).forEach(function (msg) {
+      resetAssistantBubble();
       if (msg.role === "user") {
         var blocks = msg.blocks || [];
         var text = "";
@@ -545,12 +546,10 @@
     var rid = state.runID;
     var url = state.listURL + "/" + encodeURIComponent(sid) + "/runs/" + encodeURIComponent(rid) + "/cancel";
     requestJSON(url, "POST", {}).then(function (res) {
-      if (res.ok) {
-        closeStream();
-        setBusy(false);
-        setStatus("已停止");
-        refreshSession(false);
-      }
+      closeStream();
+      setBusy(false);
+      setStatus("已停止");
+      refreshSession(false);
     });
   }
 

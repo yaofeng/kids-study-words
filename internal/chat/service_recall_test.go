@@ -318,3 +318,94 @@ func TestRecallWordContextRejectedWhenUnrevealed(t *testing.T) {
 		t.Fatalf("revealed word context = %v", err)
 	}
 }
+
+func TestRecallUnrevealedCancelledBufferDoesNotPersistSecret(t *testing.T) {
+	started := make(chan struct{})
+	agent := &scriptedAgent{}
+	agent.run = func(ctx context.Context, req agentruntime.RunRequest, yield func(agentruntime.Event, error) bool) error {
+		yield(agentruntime.Event{Kind: agentruntime.EventTextDelta, Text: "apple 的意思是苹果"}, nil)
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	f, m := newRecallFixture(t, agent)
+	w, err := f.store.AddWord(context.Background(), f.notebook.ID, store.Word{Word: "apple", Translation: "n. 苹果"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	startRecallCard(t, f, m, w)
+	res := f.send("给点提示", "k1")
+	<-started
+	if err := f.svc.Cancel(context.Background(), f.user.ID, res.SessionID, res.RunID); err != nil {
+		t.Fatal(err)
+	}
+	f.waitRunDone(res.RunID)
+	view, err := f.svc.SessionView(context.Background(), f.user.ID, res.SessionID, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks := string(view.Messages.Messages[len(view.Messages.Messages)-1].Blocks)
+	if strings.Contains(blocks, "苹果") {
+		t.Fatalf("canceled run persisted unchecked secret buffer: %s", blocks)
+	}
+}
+
+func TestRecallUnrevealedDropsHistoryWithTranslation(t *testing.T) {
+	agent := &scriptedAgent{}
+	agent.run = func(ctx context.Context, req agentruntime.RunRequest, yield func(agentruntime.Event, error) bool) error {
+		yield(agentruntime.Event{Kind: agentruntime.EventTextDelta, Text: "好的。"}, nil)
+		return nil
+	}
+	f, m := newRecallFixture(t, agent)
+	w, err := f.store.AddWord(context.Background(), f.notebook.ID, store.Word{Word: "apple", Translation: "n. 苹果"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// First turn outside recall: the model mentions the translation.
+	first := f.send("apple 是什么意思", "k1")
+	f.waitRunDone(first.RunID)
+	// Second turn inside unrevealed recall in the same session.
+	startRecallCard(t, f, m, w)
+	second, err := f.svc.Send(context.Background(), SendParams{
+		UserID: f.user.ID, AuthSessionHash: "auth-a", SessionID: first.SessionID,
+		Text: "给我一点提示", IdempotencyKey: "k2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.waitRunDone(second.RunID)
+	reqs := agent.requests()
+	if len(reqs) < 2 {
+		t.Fatalf("requests = %d", len(reqs))
+	}
+	for _, msg := range reqs[1].History {
+		if strings.Contains(msg.Text, "苹果") || strings.Contains(msg.Text, "n. 苹果") {
+			t.Fatalf("recall history leaked translation: %+v", reqs[1].History)
+		}
+	}
+	if strings.Contains(reqs[1].Prompt, "苹果") || strings.Contains(reqs[1].Instruction, "苹果") {
+		t.Fatalf("prompt leaked translation: %q / %q", reqs[1].Prompt, reqs[1].Instruction)
+	}
+}
+
+func TestOutputGateUncheckedBufferDroppedOnErrorButKeptWhenSafe(t *testing.T) {
+	agent := &scriptedAgent{}
+	agent.run = func(ctx context.Context, req agentruntime.RunRequest, yield func(agentruntime.Event, error) bool) error {
+		yield(agentruntime.Event{Kind: agentruntime.EventTextDelta, Text: "普通回答"}, nil)
+		return errors.New("boom")
+	}
+	f := newChatFixture(t, agent, nil)
+	res := f.send("你好", "k1")
+	run := f.waitRunDone(res.RunID)
+	if run.Status != "failed" {
+		t.Fatalf("run = %+v", run)
+	}
+	view, err := f.svc.SessionView(context.Background(), f.user.ID, res.SessionID, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks := string(view.Messages.Messages[len(view.Messages.Messages)-1].Blocks)
+	if !strings.Contains(blocks, "普通回答") {
+		t.Fatalf("safe partial text should be preserved: %s", blocks)
+	}
+}

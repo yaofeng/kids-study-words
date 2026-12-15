@@ -155,8 +155,9 @@ func (m *Manager) Answer(userID, notebookID, wordID int64, known bool) (State, e
 	}
 	s.AnsweredWordID = wordID
 	s.lastKnown = known
-	if !s.RevealMode() {
-		// Mode 1 answer page shows the meaning immediately.
+	if !s.RevealMode() && s.LastWordID == wordID {
+		// Mode 1 answer page shows the meaning immediately, but only for the
+		// card that is actually on screen.
 		s.Revealed = true
 	}
 	return *s, nil
@@ -179,6 +180,9 @@ func (m *Manager) UndoAnswer(userID, wordID int64) {
 		s.Unknown--
 	}
 	s.AnsweredWordID = 0
+	if !s.RevealMode() {
+		s.Revealed = false
+	}
 }
 
 // Reset drops the round state for a user.
