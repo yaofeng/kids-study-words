@@ -301,3 +301,85 @@ func TestReportListSecondaryTextStyle(t *testing.T) {
 		t.Fatalf("date title style changed unexpectedly: %q", when)
 	}
 }
+
+func mediaBlock(css, query string) string {
+	start := strings.Index(css, query)
+	if start < 0 {
+		return ""
+	}
+	open := strings.Index(css[start:], "{")
+	if open < 0 {
+		return ""
+	}
+	open += start
+	depth := 0
+	for i := open; i < len(css); i++ {
+		switch css[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return css[open : i+1]
+			}
+		}
+	}
+	return ""
+}
+
+func TestRecallStartResponsiveOptions(t *testing.T) {
+	html, err := os.ReadFile("templates/recall_start.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	markup := string(html)
+	if got := strings.Count(markup, "scope-option-detail"); got != 2 {
+		t.Fatalf("both recall mode options need scope-option-detail, got %d", got)
+	}
+	if !strings.Contains(markup, `class="scope-range-label">低于</span>`) ||
+		!strings.Contains(markup, `class="scope-range-label">的单词</span>`) {
+		t.Fatalf("range option should wrap its prefix/suffix labels:\n%s", markup)
+	}
+
+	css := readInputCSS(t)
+	media := mediaBlock(css, "@media (max-width: 639px)")
+	if media == "" {
+		t.Fatal("input.css is missing the small-screen recall option rules")
+	}
+	for _, want := range []string{
+		".scope-option-detail .scope-name",
+		"flex: 1 1 calc(100% - 2.25rem)",
+		".scope-option-detail .scope-count",
+		"flex: 1 1 100%",
+		"margin-left: 2rem",
+	} {
+		if !strings.Contains(media, want) {
+			t.Fatalf("small-screen media block missing %q:\n%s", want, media)
+		}
+	}
+	name := ruleBlock(css, ".scope-name")
+	if !strings.Contains(name, "min-width: 0") {
+		t.Fatalf(".scope-name must be shrinkable: %q", name)
+	}
+	sel := ruleBlock(css, ".scope-select")
+	if !strings.Contains(sel, "flex: 1 1 7rem") || !strings.Contains(sel, "min-width: 6.5rem") ||
+		!strings.Contains(sel, "max-width: 100%") {
+		t.Fatalf(".scope-select must wrap gracefully: %q", sel)
+	}
+}
+
+func TestChatTouchTargetsMeetMinimum(t *testing.T) {
+	css := readInputCSS(t)
+	open := ruleBlock(css, ".chat-history-open")
+	if !strings.Contains(open, "min-height: 44px") {
+		t.Fatalf(".chat-history-open must be at least 44px tall: %q", open)
+	}
+	icon := ruleBlock(css, ".chat-icon-btn")
+	if !strings.Contains(icon, "width: 44px") || !strings.Contains(icon, "height: 44px") {
+		t.Fatalf(".chat-icon-btn must be 44x44: %q", icon)
+	}
+	input := ruleBlock(css, ".chat-input")
+	if !strings.Contains(input, "padding-right: 3.25rem") || !strings.Contains(input, "min-height: 56px") {
+		t.Fatalf(".chat-input must leave room for the 44px icon button: %q", input)
+	}
+}

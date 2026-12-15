@@ -81,7 +81,7 @@ func (s *Server) handleRecords(w http.ResponseWriter, r *http.Request) {
 		BackURL: backURL,
 	}
 
-	base, ok := s.pageData(w, r, "回忆记录", "records")
+	base, ok := s.pageData(w, r, "回忆记录", "reports")
 	if !ok {
 		return
 	}

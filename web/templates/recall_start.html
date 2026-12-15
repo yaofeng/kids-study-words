@@ -17,11 +17,12 @@
     </label>
     <label class="scope-option">
       <input type="radio" name="scope" value="proficiency"{{if .ProficiencySelected}} checked{{end}}>
-      <span class="scope-name">低于
+      <span class="scope-name scope-range-name">
+        <span class="scope-range-label">低于</span>
         <select class="input select scope-select" name="max" data-scope-proficiency>
           {{range .Options}}<option value="{{.Level}}"{{if eq .Level $.MaxProficiency}} selected{{end}}>{{.Label}}（{{.Count}} 个）</option>{{end}}
         </select>
-        的单词
+        <span class="scope-range-label">的单词</span>
       </span>
     </label>
     <label class="scope-option{{if not .Groups}} is-disabled{{end}}">
@@ -55,12 +56,12 @@
   </fieldset>
   <fieldset class="scope-options">
     <legend class="field-label">回忆模式</legend>
-    <label class="scope-option">
+    <label class="scope-option scope-option-detail">
       <input type="radio" name="mode" value="1"{{if eq .ModeSelected 1}} checked{{end}}>
       <span class="scope-name">模式一 · 先选后看</span>
       <span class="scope-count">先选认识 / 不认识，再看词义</span>
     </label>
-    <label class="scope-option">
+    <label class="scope-option scope-option-detail">
       <input type="radio" name="mode" value="2"{{if eq .ModeSelected 2}} checked{{end}}>
       <span class="scope-name">模式二 · 先看后选</span>
       <span class="scope-count">先看词义，再选认识 / 不认识</span>

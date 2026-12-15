@@ -668,9 +668,10 @@
   .scope-option { @apply flex items-start gap-3 rounded-2xl px-4 py-3 font-semibold; background: var(--glass-fill); border: 1px solid var(--glass-border); }
   .scope-option input[type="radio"] { @apply mt-1 h-5 w-5 shrink-0 accent-blue; }
   .scope-option.is-disabled { @apply opacity-50; }
-  .scope-name { @apply flex flex-1 flex-wrap items-center gap-2; }
+  .scope-name { @apply flex flex-1 flex-wrap items-center gap-2; min-width: 0; }
   .scope-count { @apply ml-auto text-sm text-muted; }
-  .scope-select { @apply inline-flex min-h-[36px] w-auto px-3 py-1; }
+  .scope-select { @apply inline-flex min-h-[36px] w-auto px-3 py-1; flex: 1 1 7rem; min-width: 6.5rem; max-width: 100%; }
+  .scope-range-label { white-space: nowrap; }
   .scope-groups { @apply ml-8 flex flex-col gap-2; }
 
   .recall-head {
@@ -1567,6 +1568,10 @@
 .chat-history-open {
   flex: 1;
   min-width: 0;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  padding: .25rem;
   text-align: left;
   font-weight: 700;
   font-size: .85rem;
@@ -1664,13 +1669,13 @@
 
 .chat-form { display: flex; align-items: flex-end; gap: .45rem; }
 .chat-input-wrap { position: relative; flex: 1; min-width: 0; display: flex; }
-.chat-input { flex: 1; min-width: 0; resize: none; max-height: 6.5rem; padding-right: 2.75rem; }
+.chat-input { flex: 1; min-width: 0; min-height: 56px; resize: none; max-height: 6.5rem; padding-right: 3.25rem; }
 .chat-icon-btn {
   position: absolute;
-  right: .4rem;
-  bottom: .4rem;
-  width: 2rem;
-  height: 2rem;
+  right: 6px;
+  bottom: 6px;
+  width: 44px;
+  height: 44px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1709,4 +1714,10 @@
 @media (prefers-reduced-motion: reduce) {
   .chat-bot, .chat-panel, .chat-bot:hover, .chat-bot:active,
   .chat-icon-btn, .chat-icon-btn:hover, .chat-icon-btn:active { transition: none; transform: none; animation: none; }
+}
+
+@media (max-width: 639px) {
+  .scope-option { flex-wrap: wrap; }
+  .scope-option-detail .scope-name { flex: 1 1 calc(100% - 2.25rem); }
+  .scope-option-detail .scope-count { flex: 1 1 100%; margin-left: 2rem; }
 }
