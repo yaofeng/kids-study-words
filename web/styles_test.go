@@ -383,3 +383,23 @@ func TestChatTouchTargetsMeetMinimum(t *testing.T) {
 		t.Fatalf(".chat-input must leave room for the 44px icon button: %q", input)
 	}
 }
+
+func TestRecallStartNarrowSelectFitsLabel(t *testing.T) {
+	css := readInputCSS(t)
+	narrow := mediaBlock(css, "@media (max-width: 360px)")
+	if narrow == "" {
+		t.Fatal("input.css is missing the ≤360px recall range rules")
+	}
+	for _, want := range []string{
+		".scope-select",
+		"flex: 1 1 100%",
+		"width: 100%",
+		"min-width: 0",
+		"padding-left: .25rem",
+		"padding-right: .25rem",
+	} {
+		if !strings.Contains(narrow, want) {
+			t.Fatalf("≤360px media block missing %q:\n%s", want, narrow)
+		}
+	}
+}

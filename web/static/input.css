@@ -1721,3 +1721,8 @@
   .scope-option-detail .scope-name { flex: 1 1 calc(100% - 2.25rem); }
   .scope-option-detail .scope-count { flex: 1 1 100%; margin-left: 2rem; }
 }
+
+@media (max-width: 360px) {
+  .scope-range-name { flex-wrap: wrap; }
+  .scope-select { flex: 1 1 100%; width: 100%; min-width: 0; padding-left: .25rem; padding-right: .25rem; }
+}
