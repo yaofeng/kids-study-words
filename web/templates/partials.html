@@ -341,20 +341,3 @@
 <p class="card empty-state">还没有回忆记录，去<a class="link" href="/notebooks">生词本</a>开始回忆吧。</p>
 {{end}}
 {{end}}
-
-{{define "records_more_body"}}
-{{if .HasMore}}
-<button class="btn" type="button"
-        hx-get="/records?notebook={{.Filter}}&before={{.NextBefore}}"
-        hx-target="#records-list" hx-swap="beforeend">加载更早</button>
-{{end}}
-{{end}}
-
-{{define "records_more"}}
-<div id="load-more" class="load-more">{{template "records_more_body" .}}</div>
-{{end}}
-
-{{define "records_fragment"}}
-{{template "records_days" .}}
-<div id="load-more" hx-swap-oob="outerHTML:#load-more" class="load-more">{{template "records_more_body" .}}</div>
-{{end}}
