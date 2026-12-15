@@ -260,6 +260,7 @@ func (s *Server) handleRecallReveal(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	s.recall.Reveal(currentUser(r).ID, nb.ID, wordID)
 	state := s.recall.Snapshot(currentUser(r).ID)
 	_ = s.renderer.fragment(w, http.StatusOK, "recall_reveal", recallView{
 		Notebook: nb,

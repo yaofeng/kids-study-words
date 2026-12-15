@@ -186,3 +186,52 @@ func TestManagerRoundIDStableWithinRoundAndNewOnStart(t *testing.T) {
 		t.Fatal("a new round must get a new round id")
 	}
 }
+
+func TestRecallRevealPhaseTransitions(t *testing.T) {
+	m := NewManager()
+	st := m.Start(7, 3, store.RecallScope{Kind: store.ScopeAll}, 0, 1)
+	_ = st
+	m.SetLastWord(7, 42)
+	if m.Snapshot(7).Revealed {
+		t.Fatal("new card must start hidden")
+	}
+	if m.Reveal(7, 99, 42) {
+		t.Fatal("wrong notebook must not reveal")
+	}
+	if !m.Reveal(7, 3, 42) || !m.Snapshot(7).Revealed {
+		t.Fatal("reveal failed")
+	}
+	if m.Reveal(7, 3, 42) {
+		t.Fatal("second reveal must be false")
+	}
+	m.SetLastWord(7, 43)
+	if m.Snapshot(7).Revealed {
+		t.Fatal("next card must hide again")
+	}
+	if _, err := m.Answer(7, 3, 43, true); err != nil {
+		t.Fatal(err)
+	}
+	if !m.Snapshot(7).Revealed {
+		t.Fatal("mode 1 answer page shows meaning")
+	}
+	// mode 2: reveal marks visible, next card hides, answer does not reveal.
+	m.Start(8, 3, store.RecallScope{Kind: store.ScopeAll}, 0, 2)
+	m.SetLastWord(8, 50)
+	if !m.Reveal(8, 3, 50) {
+		t.Fatal("mode2 reveal failed")
+	}
+	m.SetLastWord(8, 51)
+	if m.Snapshot(8).Revealed {
+		t.Fatal("mode2 answer must not mark answered card revealed")
+	}
+	if _, err := m.Answer(8, 3, 51, true); err != nil {
+		t.Fatal(err)
+	}
+	if m.Snapshot(8).Revealed {
+		t.Fatal("mode2 answer must not reveal the answered card")
+	}
+	m.Reset(7)
+	if m.Snapshot(7).NotebookID != 0 || m.Snapshot(7).Revealed {
+		t.Fatal("reset failed")
+	}
+}

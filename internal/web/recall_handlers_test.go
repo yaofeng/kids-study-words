@@ -487,3 +487,26 @@ func TestRecallSummaryRestartCarriesGoalAndMode(t *testing.T) {
 		t.Fatalf("card=%s", card)
 	}
 }
+
+func TestRecallRevealMarksServerPhase(t *testing.T) {
+	tc := newChatTestClient(t, newScriptedAgent(""))
+	w, err := tc.store.AddWord(context.Background(), tc.notebook.ID, store.Word{Word: "apple", Translation: "n. 苹果"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tc.postForm(fmt.Sprintf("/recall/%d/start", tc.notebook.ID), url.Values{"scope": {"all"}, "mode": {"2"}, "csrf_token": {tc.csrf}})
+	tc.get(fmt.Sprintf("/recall/%d", tc.notebook.ID))
+	if snap := tc.srv.recall.Snapshot(tc.user.ID); snap.Revealed || snap.LastWordID != w.ID {
+		t.Fatalf("new card must start unrevealed: %+v", snap)
+	}
+	reveal := tc.postForm(fmt.Sprintf("/recall/%d/reveal", tc.notebook.ID), url.Values{
+		"word_id": {fmt.Sprint(w.ID)}, "csrf_token": {tc.csrf},
+	})
+	if reveal.Code != http.StatusOK || !tc.srv.recall.Snapshot(tc.user.ID).Revealed {
+		t.Fatalf("reveal must mark the server phase: code=%d body=%s", reveal.Code, reveal.Body)
+	}
+	tc.postForm(fmt.Sprintf("/recall/%d/next", tc.notebook.ID), url.Values{"csrf_token": {tc.csrf}})
+	if tc.srv.recall.Snapshot(tc.user.ID).Revealed {
+		t.Fatal("next card must hide again")
+	}
+}

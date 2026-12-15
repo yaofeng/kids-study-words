@@ -260,6 +260,10 @@ func (s *Service) writeToolSpec(tool toolregistry.Tool, ar *activeRun, retryResu
 		Description: tool.Description,
 		InputSchema: tool.InputSchema,
 		Invoke: func(tctx context.Context, args map[string]any) (any, error) {
+			if s.phaseFor(tctx, ar.userID).RecallUnrevealed {
+				ar.emit(tctx, Event{Type: EventToolStatus, Tool: tool.Name, Label: "操作没有成功", State: "failed", OK: boolPtr(false)})
+				return nil, errRecallToolBlocked
+			}
 			raw, err := json.Marshal(args)
 			if err != nil {
 				return nil, fmt.Errorf("参数格式不对")

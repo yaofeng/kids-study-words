@@ -26,6 +26,8 @@ type State struct {
 	StartedAt      time.Time
 	LastWordID     int64
 	AnsweredWordID int64
+	// Revealed records whether the current card's meaning is visible on screen.
+	Revealed bool
 
 	lastKnown bool
 }
@@ -72,7 +74,7 @@ func (m *Manager) Start(userID, notebookID int64, scope store.RecallScope, goal,
 	scope.GroupIDs = append([]int64(nil), scope.GroupIDs...)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	s := &State{NotebookID: notebookID, RoundID: newRoundID(), Scope: scope, Goal: goal, Mode: mode, StartedAt: time.Now()}
+	s := &State{NotebookID: notebookID, RoundID: newRoundID(), Scope: scope, Goal: goal, Mode: mode, StartedAt: time.Now(), Revealed: false}
 	m.states[userID] = s
 	return cloneState(s)
 }
@@ -112,6 +114,21 @@ func (m *Manager) SetLastWord(userID, wordID int64) {
 	}
 	s.LastWordID = wordID
 	s.AnsweredWordID = 0
+	s.Revealed = false
+}
+
+// Reveal marks the active card's meaning as visible for this user. It only
+// succeeds when the active round is on notebookID's wordID and the card has
+// not been revealed yet.
+func (m *Manager) Reveal(userID, notebookID, wordID int64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := m.states[userID]
+	if s == nil || s.NotebookID != notebookID || s.LastWordID != wordID || s.Revealed {
+		return false
+	}
+	s.Revealed = true
+	return true
 }
 
 // Answer counts an answer, rejecting a second answer for the same card.
@@ -138,6 +155,10 @@ func (m *Manager) Answer(userID, notebookID, wordID int64, known bool) (State, e
 	}
 	s.AnsweredWordID = wordID
 	s.lastKnown = known
+	if !s.RevealMode() {
+		// Mode 1 answer page shows the meaning immediately.
+		s.Revealed = true
+	}
 	return *s, nil
 }
 

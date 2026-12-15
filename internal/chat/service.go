@@ -323,6 +323,11 @@ func (s *Service) Retry(ctx context.Context, p RetryParams) (SendResult, error) 
 	if oldRun.Status != store.ChatRunStatusFailed && oldRun.Status != store.ChatRunStatusCanceled {
 		return SendResult{}, invalidInput("这条回复还不能重试。")
 	}
+	if msg, err := s.store.ChatMessageByID(ctx, p.UserID, oldRun.UserMessageID); err == nil {
+		if _, ref := userMessageContent(msg.Blocks); ref != nil && ref.Kind == "word" && s.phaseFor(ctx, p.UserID).RecallUnrevealed {
+			return SendResult{}, ErrInvalidContext
+		}
+	}
 	if err := s.handleRetryProposals(ctx, p.UserID, oldRun); err != nil {
 		return SendResult{}, err
 	}
@@ -502,10 +507,10 @@ func (s *Service) Run(ctx context.Context, userID int64, sessionID, runID string
 	return run, nil
 }
 
-// phaseFor reports the server-side recall phase. The full recall integration
-// lands in Task 13; without a recall manager there is no active card.
-func (s *Service) phaseFor(ctx context.Context, userID int64) Phase {
-	return Phase{}
+func (s *Service) recallManager() *recall.Manager {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.recall
 }
 
 // execute runs one chat run to completion.
@@ -777,6 +782,10 @@ func (s *Service) toolSpecs(ctx context.Context, ar *activeRun, phase Phase, eff
 			Description: tool.Description,
 			InputSchema: tool.InputSchema,
 			Invoke: func(tctx context.Context, args map[string]any) (any, error) {
+				if s.phaseFor(tctx, ar.userID).RecallUnrevealed {
+					ar.emit(tctx, Event{Type: EventToolStatus, Tool: tool.Name, Label: "操作没有成功", State: "failed", OK: boolPtr(false)})
+					return nil, errRecallToolBlocked
+				}
 				raw, err := json.Marshal(args)
 				if err != nil {
 					return nil, fmt.Errorf("参数格式不对")
@@ -807,7 +816,10 @@ func (s *Service) toolSpecs(ctx context.Context, ar *activeRun, phase Phase, eff
 	return specs
 }
 
-var errToolPurposeDenied = errors.New("这个操作和英语学习无关，不能执行。")
+var (
+	errToolPurposeDenied = errors.New("这个操作和英语学习无关，不能执行。")
+	errRecallToolBlocked = errors.New("回忆时先自己想一想，等揭示答案后我再帮你。")
+)
 
 func (s *Service) checkToolTopic(tctx context.Context, ar *activeRun, budget *agentruntime.CallBudget, conversation []agentruntime.Message, effectiveInput, toolName, argsJSON string) error {
 	if s.topics == nil {
