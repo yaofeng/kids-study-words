@@ -19,6 +19,7 @@ import (
 	"github.com/yaofeng/kids-study-words/internal/agentruntime"
 	"github.com/yaofeng/kids-study-words/internal/auth"
 	"github.com/yaofeng/kids-study-words/internal/chat"
+	"github.com/yaofeng/kids-study-words/internal/dict"
 	"github.com/yaofeng/kids-study-words/internal/store"
 	"github.com/yaofeng/kids-study-words/internal/toolregistry"
 )
@@ -540,5 +541,124 @@ func TestChatNilServiceReturns503(t *testing.T) {
 	resp := tc.get("/api/chat/sessions")
 	if resp.Code != http.StatusServiceUnavailable || !strings.Contains(resp.Body.String(), `"status":"disabled"`) {
 		t.Fatalf("code=%d body=%s", resp.Code, resp.Body)
+	}
+}
+
+func TestChatProposalConfirmAndCancelEndpoints(t *testing.T) {
+	var calls int32
+	agent := &webScriptedAgent{run: func(ctx context.Context, req agentruntime.RunRequest, yield func(agentruntime.Event, error) bool) error {
+		n := atomic.AddInt32(&calls, 1)
+		if n == 1 {
+			var tool agentruntime.ToolSpec
+			for _, candidate := range req.Tools {
+				if candidate.Name == "add_word" {
+					tool = candidate
+				}
+			}
+			if tool.Name == "" {
+				return errors.New("add_word missing")
+			}
+			if _, err := tool.Invoke(ctx, map[string]any{"notebook_id": float64(1), "word": "apple"}); err != nil {
+				return err
+			}
+			yield(agentruntime.Event{Kind: agentruntime.EventTextDelta, Text: "已经加入。"}, nil)
+			return nil
+		}
+		var tool agentruntime.ToolSpec
+		for _, candidate := range req.Tools {
+			if candidate.Name == "remove_word" {
+				tool = candidate
+			}
+		}
+		if tool.Name == "" {
+			return errors.New("remove_word missing")
+		}
+		if _, err := tool.Invoke(ctx, map[string]any{"notebook_id": float64(1), "word": "apple"}); err != nil {
+			yield(agentruntime.Event{Kind: agentruntime.EventTextDelta, Text: "已取消，没有修改。"}, nil)
+			return nil
+		}
+		yield(agentruntime.Event{Kind: agentruntime.EventTextDelta, Text: "已经移除。"}, nil)
+		return nil
+	}}
+	tc := newChatTestClientWithOptions(t, agent, func(o *Options) {
+		o.Dict = &fakeDict{entry: dict.Entry{Word: "apple", Translation: "苹果"}}
+	})
+	ctx := context.Background()
+	first := decodeChatSend(t, tc.postChatJSON("/api/chat/messages", map[string]any{"text": "加 apple", "idempotency_key": "k1"}))
+	var proposalID string
+	waitForWeb(t, "first proposal", func() bool {
+		props, err := tc.store.ListChatProposalsByRun(ctx, tc.user.ID, first.RunID)
+		if err != nil || len(props) == 0 {
+			return false
+		}
+		proposalID = props[0].ID
+		return true
+	})
+	confirmPath := "/api/chat/proposals/" + proposalID + "/confirm"
+	if resp := tc.postChatJSONNoCSRF(confirmPath, map[string]any{}); resp.Code != http.StatusForbidden {
+		t.Fatalf("confirm without csrf code=%d", resp.Code)
+	}
+	second := loginTestClient(t, tc, "parent", "secret1")
+	wrong := second.postChatJSON(confirmPath, map[string]any{})
+	if wrong.Code != http.StatusForbidden || !strings.Contains(wrong.Body.String(), "wrong_device") {
+		t.Fatalf("wrong device confirm code=%d body=%s", wrong.Code, wrong.Body)
+	}
+	ok := tc.postChatJSON(confirmPath, map[string]any{})
+	if ok.Code != http.StatusOK {
+		t.Fatalf("confirm code=%d body=%s", ok.Code, ok.Body)
+	}
+	var confirmed map[string]any
+	if err := json.Unmarshal(ok.Body.Bytes(), &confirmed); err != nil {
+		t.Fatal(err)
+	}
+	if confirmed["status"] != "confirmed" || confirmed["proposal_id"] != proposalID ||
+		confirmed["subject"] != "生词本「默认生词本」" || confirmed["change"] != "加入单词「apple」" ||
+		confirmed["impact"] != float64(1) {
+		t.Fatalf("confirm body=%s", ok.Body)
+	}
+	waitChatRun(t, tc, first.RunID, store.ChatRunStatusDone)
+	if again := tc.postChatJSON(confirmPath, map[string]any{}); again.Code != http.StatusConflict {
+		t.Fatalf("second confirm code=%d body=%s", again.Code, again.Body)
+	}
+	if words, err := tc.store.ListWords(ctx, tc.notebook.ID, "added"); err != nil || len(words) != 1 {
+		t.Fatalf("words = %+v err=%v", words, err)
+	}
+	stream := tc.get(first.EventsURL).Body.String()
+	if !strings.Contains(stream, `"type":"proposal"`) || !strings.Contains(stream, `"proposal_status":"executed"`) {
+		t.Fatalf("stream missing executed proposal: %s", stream)
+	}
+
+	// Second round: cancel path, cross-account isolation.
+	round2 := decodeChatSend(t, tc.postChatJSON("/api/chat/messages", map[string]any{
+		"session_id": first.SessionID, "text": "移除 apple", "idempotency_key": "k2",
+	}))
+	var proposalID2 string
+	waitForWeb(t, "second proposal", func() bool {
+		props, err := tc.store.ListChatProposalsByRun(ctx, tc.user.ID, round2.RunID)
+		if err != nil || len(props) == 0 {
+			return false
+		}
+		proposalID2 = props[0].ID
+		return true
+	})
+	childHash, err := auth.HashPassword("secret1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := tc.store.CreateUser(ctx, "child", childHash, "孩子的本"); err != nil {
+		t.Fatal(err)
+	}
+	child := loginTestClient(t, tc, "child", "secret1")
+	cancelPath := "/api/chat/proposals/" + proposalID2 + "/cancel"
+	if resp := child.postChatJSON(cancelPath, map[string]any{}); resp.Code != http.StatusNotFound {
+		t.Fatalf("foreign cancel code=%d body=%s", resp.Code, resp.Body)
+	}
+	canceled := tc.postChatJSON(cancelPath, map[string]any{})
+	if canceled.Code != http.StatusOK || !strings.Contains(canceled.Body.String(), `"status":"canceled"`) {
+		t.Fatalf("cancel code=%d body=%s", canceled.Code, canceled.Body)
+	}
+	waitChatRun(t, tc, round2.RunID, store.ChatRunStatusDone)
+	if words, err := tc.store.ListWords(ctx, tc.notebook.ID, "added"); err != nil || len(words) != 1 {
+		t.Fatalf("canceled round removed word: %+v err=%v", words, err)
 	}
 }

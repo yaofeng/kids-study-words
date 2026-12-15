@@ -323,7 +323,7 @@ func (s *Service) Retry(ctx context.Context, p RetryParams) (SendResult, error) 
 	if oldRun.Status != store.ChatRunStatusFailed && oldRun.Status != store.ChatRunStatusCanceled {
 		return SendResult{}, invalidInput("这条回复还不能重试。")
 	}
-	if err := s.prepareRetryProposals(ctx, p.UserID, oldRun); err != nil {
+	if err := s.handleRetryProposals(ctx, p.UserID, oldRun); err != nil {
 		return SendResult{}, err
 	}
 	res, err := s.store.StartChatRun(ctx, store.StartChatRunParams{
@@ -355,24 +355,6 @@ func (s *Service) Retry(ctx context.Context, p RetryParams) (SendResult, error) 
 	}
 	s.startRun(ctx, session.ID, session.Title, res.Run, p.AuthSessionHash, oldRun.UserMessageID)
 	return result, nil
-}
-
-// prepareRetryProposals invalidates unfinished proposals before a retry. Task
-// 11 extends this to ancestor chains and unknown write results.
-func (s *Service) prepareRetryProposals(ctx context.Context, userID int64, oldRun store.ChatRun) error {
-	proposals, err := s.store.ListChatProposalsByRun(ctx, userID, oldRun.RunID)
-	if err != nil {
-		return err
-	}
-	for _, p := range proposals {
-		if p.Status == store.ChatProposalStatusPending || p.Status == store.ChatProposalStatusConfirmed {
-			if err := s.store.InvalidateChatProposals(ctx, userID, oldRun.RunID, s.now()); err != nil {
-				return err
-			}
-			break
-		}
-	}
-	return nil
 }
 
 // Subscribe returns persisted replay events and, when the run is live, a live
@@ -557,7 +539,13 @@ func (s *Service) execute(ctx context.Context, ar *activeRun) {
 	phase := s.phaseFor(ctx, ar.userID)
 	budget := agentruntime.NewCallBudget(s.maxModelCalls)
 
-	tools := s.toolSpecs(ctx, ar, phase, effectiveInput, history, budget)
+	retryResults, retryErr := s.retryResultMap(ctx, ar.userID, run)
+	if retryErr != nil {
+		ar.setFailure("write_result_unknown", "上一次的操作结果还不确定，暂时不能重试。请刷新确认后再试。", false)
+		s.finalize(ctx, ar, retryErr)
+		return
+	}
+	tools := s.toolSpecs(ctx, ar, phase, effectiveInput, history, budget, retryResults)
 
 	promptParams := PromptParams{
 		Phase:    phase,
@@ -647,7 +635,7 @@ func textBlocks(blocks []byte) string {
 	return b.String()
 }
 
-func (s *Service) toolSpecs(ctx context.Context, ar *activeRun, phase Phase, effectiveInput string, history []agentruntime.Message, budget *agentruntime.CallBudget) []agentruntime.ToolSpec {
+func (s *Service) toolSpecs(ctx context.Context, ar *activeRun, phase Phase, effectiveInput string, history []agentruntime.Message, budget *agentruntime.CallBudget, retryResults map[string]store.ChatProposal) []agentruntime.ToolSpec {
 	if s.tools == nil || phase.RecallUnrevealed {
 		return nil
 	}
@@ -658,6 +646,7 @@ func (s *Service) toolSpecs(ctx context.Context, ar *activeRun, phase Phase, eff
 	var specs []agentruntime.ToolSpec
 	for _, tool := range s.tools.All() {
 		if tool.Access != toolregistry.AccessRead {
+			specs = append(specs, s.writeToolSpec(tool, ar, retryResults))
 			continue
 		}
 		tool := tool
@@ -736,6 +725,12 @@ func (s *Service) finalize(ctx context.Context, ar *activeRun, runErr error) {
 		retryable = true
 	}
 
+	cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	_ = s.store.InvalidateChatProposals(cleanupCtx, ar.userID, ar.runID, s.now())
+	proposals, _ := s.store.ListChatProposalsByRun(cleanupCtx, ar.userID, ar.runID)
+	cleanupCancel()
+	proposalEvents := ar.applyProposalStatuses(proposals)
+
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	msg, finishErr := s.store.FinishChatRun(finishCtx, store.FinishChatRunParams{
 		UserID:          ar.userID,
@@ -750,6 +745,9 @@ func (s *Service) finalize(ctx context.Context, ar *activeRun, runErr error) {
 	if finishErr != nil {
 		ar.emit(context.WithoutCancel(ctx), Event{Type: EventError, Code: "store_error", Message: "保存回答失败，请稍后重试。", Retryable: true})
 		return
+	}
+	for _, ev := range proposalEvents {
+		ar.emit(ctx, ev)
 	}
 	switch status {
 	case store.ChatRunStatusDone:

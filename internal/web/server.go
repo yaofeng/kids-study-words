@@ -234,6 +234,8 @@ func (s *Server) routes(staticFS fs.FS) http.Handler {
 	mux.HandleFunc("POST /api/chat/sessions/{session_id}/runs/{run_id}/retry", s.handleChatRetry)
 	mux.HandleFunc("GET /api/chat/sessions/{session_id}/runs/{run_id}/events", s.handleChatEvents)
 	mux.HandleFunc("POST /api/chat/sessions/{session_id}/runs/{run_id}/cancel", s.handleChatCancel)
+	mux.HandleFunc("POST /api/chat/proposals/{proposal_id}/confirm", s.handleChatProposalConfirm)
+	mux.HandleFunc("POST /api/chat/proposals/{proposal_id}/cancel", s.handleChatProposalCancel)
 
 	mux.HandleFunc("GET /reports", s.handleReportsList)
 	mux.HandleFunc("GET /reports/{date}", s.handleReportDetail)

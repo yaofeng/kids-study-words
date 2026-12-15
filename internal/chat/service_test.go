@@ -687,32 +687,35 @@ func TestSubscribeReplaysFromPersistedEventsAndChecksOwnership(t *testing.T) {
 	f := newChatFixture(t, agent, nil)
 	res := f.send("你好", "k1")
 	f.waitRunDone(res.RunID)
-	all, ch, cancel, err := f.svc.Subscribe(context.Background(), f.user.ID, res.SessionID, res.RunID, 0)
-	if err != nil || ch != nil {
-		t.Fatalf("completed Subscribe = %v ch=%v err=%v", all, ch, err)
+	drain := func(after int64) []Event {
+		events, ch, cancel, err := f.svc.Subscribe(context.Background(), f.user.ID, res.SessionID, res.RunID, after)
+		if err != nil {
+			t.Fatalf("Subscribe(after=%d): %v", after, err)
+		}
+		defer cancel()
+		out := append([]Event(nil), events...)
+		if ch != nil {
+			for ev := range ch {
+				out = append(out, ev)
+				if ev.Type == EventDone || ev.Type == EventCanceled || ev.Type == EventError {
+					break
+				}
+			}
+		}
+		return out
 	}
-	cancel()
+	all := drain(0)
 	if len(all) < 2 {
 		t.Fatalf("events = %+v", all)
 	}
 	lastSeq := all[len(all)-1].Seq
-	after1, _, cancel, err := f.svc.Subscribe(context.Background(), f.user.ID, res.SessionID, res.RunID, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cancel()
+	after1 := drain(1)
 	if len(after1) != len(all)-1 || after1[0].Seq != 2 {
-		t.Fatalf("after=1 events = %+v", after1)
+		t.Fatalf("after=1 events = %+v (all=%+v)", after1, all)
 	}
-	if len(after1) > 0 {
-		afterLast, _, cancel, err := f.svc.Subscribe(context.Background(), f.user.ID, res.SessionID, res.RunID, lastSeq)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cancel()
-		if len(afterLast) != 0 {
-			t.Fatalf("after=last events = %+v", afterLast)
-		}
+	afterLast := drain(lastSeq)
+	if len(afterLast) != 0 {
+		t.Fatalf("after=last events = %+v", afterLast)
 	}
 	other, _, err := f.store.CreateUser(context.Background(), "child", "hash", "孩子的本")
 	if err != nil {

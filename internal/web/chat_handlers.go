@@ -406,3 +406,27 @@ func (s *Server) handleChatEvents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 }
+
+func (s *Server) handleChatProposalConfirm(w http.ResponseWriter, r *http.Request) {
+	if !s.requireChat(w) {
+		return
+	}
+	res, err := s.chat.ConfirmProposal(r.Context(), currentUser(r).ID, authSessionHash(r), r.PathValue("proposal_id"))
+	if err != nil {
+		s.writeChatError(w, err)
+		return
+	}
+	writeChatJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleChatProposalCancel(w http.ResponseWriter, r *http.Request) {
+	if !s.requireChat(w) {
+		return
+	}
+	res, err := s.chat.CancelProposal(r.Context(), currentUser(r).ID, authSessionHash(r), r.PathValue("proposal_id"))
+	if err != nil {
+		s.writeChatError(w, err)
+		return
+	}
+	writeChatJSON(w, http.StatusOK, res)
+}
