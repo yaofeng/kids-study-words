@@ -1145,12 +1145,14 @@
 }
 
 .report-list-link { display: block; padding: 1rem 1.25rem; color: inherit; text-decoration: none; border-radius: inherit; }
-.report-list-link:hover { text-decoration: underline; }
 .report-list-link:focus-visible { outline: 3px solid #1F73D6; outline-offset: 4px; }
 
-.report-list-summary {
+.report-list-meta {
   margin-top: .35rem;
-  font-weight: 700;
+  font-size: .92rem;
+  font-weight: 600;
+  line-height: 1.5;
+  color: #5b6b80;
 }
 
 .report-hero {
@@ -1661,7 +1663,32 @@
 .chat-context button { border: 0; background: transparent; cursor: pointer; font-weight: 800; }
 
 .chat-form { display: flex; align-items: flex-end; gap: .45rem; }
-.chat-input { flex: 1; min-width: 0; resize: none; max-height: 6.5rem; }
+.chat-input-wrap { position: relative; flex: 1; min-width: 0; display: flex; }
+.chat-input { flex: 1; min-width: 0; resize: none; max-height: 6.5rem; padding-right: 2.75rem; }
+.chat-icon-btn {
+  position: absolute;
+  right: .4rem;
+  bottom: .4rem;
+  width: 2rem;
+  height: 2rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  cursor: pointer;
+  color: #ffffff;
+  background: #1F73D6;
+  box-shadow: 0 2px 6px rgba(31, 115, 214, .28);
+  transition: transform .15s ease, opacity .15s ease;
+}
+.chat-icon-btn .icon { width: 1rem; height: 1rem; }
+.chat-icon-btn:hover { transform: translateY(-1px); }
+.chat-icon-btn:active { transform: scale(.96); }
+.chat-icon-btn:focus-visible { outline: 3px solid #1F73D6; outline-offset: 2px; }
+.chat-icon-btn.chat-stop-btn { background: #FF8A73; box-shadow: 0 2px 6px rgba(169, 58, 34, .24); }
+.chat-icon-btn:disabled { opacity: .45; cursor: not-allowed; transform: none; }
 .chat-disabled { margin: 0; font-size: .82rem; color: #a93a22; }
 
 @media (max-width: 767px) {
@@ -1680,5 +1707,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .chat-bot, .chat-panel, .chat-bot:hover, .chat-bot:active { transition: none; transform: none; animation: none; }
+  .chat-bot, .chat-panel, .chat-bot:hover, .chat-bot:active,
+  .chat-icon-btn, .chat-icon-btn:hover, .chat-icon-btn:active { transition: none; transform: none; animation: none; }
 }

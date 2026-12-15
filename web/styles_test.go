@@ -283,3 +283,21 @@ func TestReportListLinkCoversWholeCard(t *testing.T) {
 		t.Fatal(".report-list-item must not keep padding outside the link")
 	}
 }
+
+func TestReportListSecondaryTextStyle(t *testing.T) {
+	css := readInputCSS(t)
+	if hover := ruleBlock(css, ".report-list-link:hover"); strings.Contains(hover, "text-decoration: underline") {
+		t.Fatalf("report cards must not underline on hover: %q", hover)
+	}
+	when := ruleBlock(css, ".report-list-when")
+	meta := ruleBlock(css, ".report-list-meta")
+	if !strings.Contains(meta, "margin-top") || !strings.Contains(meta, "font-weight") || !strings.Contains(meta, "color") {
+		t.Fatalf(".report-list-meta must define the unified secondary text style: %q", meta)
+	}
+	if strings.Contains(meta, "font-weight: 800") || strings.Contains(meta, "#1e2d42") {
+		t.Fatalf("secondary text must be distinct from the date title: %q", meta)
+	}
+	if !strings.Contains(when, "font-weight: 800") || !strings.Contains(when, "#1e2d42") {
+		t.Fatalf("date title style changed unexpectedly: %q", when)
+	}
+}

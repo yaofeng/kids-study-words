@@ -121,7 +121,7 @@ func TestLoadRejectsBadCookieSecure(t *testing.T) {
 
 func TestChatAgentDefaultsAndValidation(t *testing.T) {
 	cfg, err := Load(func(string) string { return "" })
-	if err != nil || cfg.ChatAgentMaxLLMCalls != 32 || cfg.ChatAgentTimeout != 10*time.Minute {
+	if err != nil || cfg.ChatAgentMaxLLMCalls != 100 || cfg.ChatAgentTimeout != 10*time.Minute {
 		t.Fatalf("cfg=%+v err=%v", cfg, err)
 	}
 	for _, env := range []map[string]string{
@@ -133,5 +133,22 @@ func TestChatAgentDefaultsAndValidation(t *testing.T) {
 		if _, err := Load(func(k string) string { return env[k] }); err == nil {
 			t.Fatalf("expected error for %v", env)
 		}
+	}
+}
+
+func TestChatAgentOverrides(t *testing.T) {
+	env := map[string]string{
+		"CHAT_AGENT_MAX_LLM_CALLS": "150",
+		"CHAT_AGENT_TIMEOUT":       "20m",
+	}
+	cfg, err := Load(func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ChatAgentMaxLLMCalls != 150 {
+		t.Fatalf("ChatAgentMaxLLMCalls = %d, want 150", cfg.ChatAgentMaxLLMCalls)
+	}
+	if cfg.ChatAgentTimeout != 20*time.Minute {
+		t.Fatalf("ChatAgentTimeout = %v, want 20m", cfg.ChatAgentTimeout)
 	}
 }

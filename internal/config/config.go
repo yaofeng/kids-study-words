@@ -34,7 +34,7 @@ type Config struct {
 const (
 	defaultReportAgentMaxLLMCalls = 24
 	defaultReportAgentTimeout     = 10 * time.Minute
-	defaultChatAgentMaxLLMCalls   = 32
+	defaultChatAgentMaxLLMCalls   = 100
 	defaultChatAgentTimeout       = 10 * time.Minute
 )
 

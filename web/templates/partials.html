@@ -352,6 +352,26 @@
   <path d="M4.5 14v5M27.5 14v5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
 </svg>{{end}}
 
+{{define "icon_send"}}<svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
+  <path d="M4.5 12 20 4.8 15.8 19l-3.9-5.1L4.5 12Z" fill="currentColor" fill-opacity=".16" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M20 4.8 11.9 13.9" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+</svg>{{end}}
+
+{{define "icon_stop"}}<svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
+  <rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="currentColor" stroke-width="2"/>
+</svg>{{end}}
+
+{{define "icon_new_chat"}}<svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
+  <path d="M5 6.5A2.5 2.5 0 0 1 7.5 4h9A2.5 2.5 0 0 1 19 6.5v7A2.5 2.5 0 0 1 16.5 16H12l-4 3v-3H7.5A2.5 2.5 0 0 1 5 13.5v-7Z" fill="currentColor" fill-opacity=".08" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M12 8v4M10 10h4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+</svg>{{end}}
+
+{{define "icon_history"}}<svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
+  <path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 8.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M4.5 4.8v3.6h3.6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M12 8.2V12l2.6 1.6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+</svg>{{end}}
+
 {{define "chat_mount"}}
 <div id="chat-assistant" class="chat-assistant" hidden
      data-chat-user="{{.User.Username}}"
@@ -364,9 +384,9 @@
   <section id="chat-panel" class="chat-panel" hidden aria-label="AI 英语学习助理">
     <header class="chat-head">
       <h2 class="chat-title" data-chat-title>新对话</h2>
-      <button class="btn btn-small" type="button" data-chat-new>新对话</button>
-      <button class="btn btn-small" type="button" data-chat-history-toggle aria-expanded="false" aria-controls="chat-history">历史</button>
-      <button class="btn btn-icon" type="button" data-chat-close aria-label="收起 AI 助理">×</button>
+      <button class="btn btn-icon" type="button" data-chat-new aria-label="新对话" title="新对话">{{template "icon_new_chat"}}</button>
+      <button class="btn btn-icon" type="button" data-chat-history-toggle aria-expanded="false" aria-controls="chat-history" aria-label="历史" title="历史">{{template "icon_history"}}</button>
+      <button class="btn btn-icon" type="button" data-chat-close aria-label="收起 AI 助理" title="收起">×</button>
     </header>
     <div id="chat-history" class="chat-history" data-chat-history hidden>
       <ul class="chat-history-list" data-chat-history-list></ul>
@@ -385,9 +405,11 @@
     {{end}}
     <form class="chat-form" data-chat-form>
       <label class="sr-only" for="chat-input">输入你的问题</label>
-      <textarea id="chat-input" class="input chat-input" data-chat-input rows="1" maxlength="2000" placeholder="问一个英语学习问题…"></textarea>
-      <button class="btn btn-primary" type="submit" data-chat-send>发送</button>
-      <button class="btn" type="button" data-chat-stop hidden>停止</button>
+      <div class="chat-input-wrap">
+        <textarea id="chat-input" class="input chat-input" data-chat-input rows="1" maxlength="2000" placeholder="问一个英语学习问题…"></textarea>
+        <button class="chat-icon-btn chat-send-btn" type="submit" data-chat-send aria-label="发送" title="发送">{{template "icon_send"}}</button>
+        <button class="chat-icon-btn chat-stop-btn" type="button" data-chat-stop hidden aria-label="停止" title="停止">{{template "icon_stop"}}</button>
+      </div>
     </form>
     <p class="chat-disabled" data-chat-disabled{{if .ChatAIEnabled}} hidden{{end}}>需要在设置中配置 AI 才能使用 AI 助理。</p>
   </section>

@@ -20,7 +20,7 @@ import (
 const (
 	defaultChatTimeout   = 10 * time.Minute
 	defaultProposalTTL   = 10 * time.Minute
-	defaultMaxModelCalls = 32
+	defaultMaxModelCalls = 100
 	maxChatInputRunes    = 2000
 	maxChatTitleRunes    = 20
 	maxSessionTitleRunes = 40

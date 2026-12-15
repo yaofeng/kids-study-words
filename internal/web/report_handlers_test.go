@@ -178,11 +178,14 @@ func TestReportsListStatuses(t *testing.T) {
 	}
 	body := tc.get("/reports").Body.String()
 	for _, want := range []string{
-		"已更新", "当天回忆不足 20 次，未生成报告。", "生成失败，可点开重新生成。", "正在生成…",
+		"当天回忆不足 20 次，未生成报告。", "生成失败，可点开重新生成。", "正在生成…",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing %q in %s", want, body)
 		}
+	}
+	if strings.Contains(body, "已更新") {
+		t.Fatalf("report list must not show the 已更新 badge: %s", body)
 	}
 	order := []string{"2026-12-10", "2026-12-09", "2026-12-08", "2026-12-07"}
 	last := -1
@@ -444,5 +447,37 @@ func TestReportDetailBackLinkCarriesRecordsURLAndRun(t *testing.T) {
 	withRun := tc.get("/reports/2026-12-11?run=run-1").Body.String()
 	if !strings.Contains(withRun, `/records?date=2026-12-11&amp;run=run-1`) {
 		t.Fatalf("run version missing from records URL: %s", withRun)
+	}
+}
+
+func TestReportsListUsesUnifiedSecondaryTextAndNoUpdatedBadge(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	saveTestReport(t, tc, "2026-12-10", 88, 3, 2, []byte(`{}`), nil)
+	for _, row := range []struct {
+		date   string
+		status string
+	}{
+		{"2026-12-09", store.ReportStatusSkipped},
+		{"2026-12-08", store.ReportStatusModelError},
+	} {
+		cutoff := time.Date(2026, 12, 8, 23, 0, 0, 0, time.UTC)
+		if err := tc.store.SaveReportFailure(context.Background(), store.FailureParams{
+			UserID: tc.user.ID, ReportDate: row.date, Status: row.status,
+			LastError: "boom", CutoffAt: cutoff, Trigger: store.ReportTriggerScheduled, Now: cutoff,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := tc.get("/reports").Body.String()
+	if !strings.Contains(body, `<p class="report-list-meta">得分 88 · 新学会 3 个单词</p>`) {
+		t.Fatalf("score summary should use report-list-meta: %s", body)
+	}
+	if got, want := strings.Count(body, `<p class="report-list-meta">`), 3; got != want {
+		t.Fatalf("secondary lines = %d, want %d (all cards share one style): %s", got, want, body)
+	}
+	for _, forbidden := range []string{"report-list-summary", `class="muted-text"`, "已更新", "badge-default"} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("report list should not contain %q: %s", forbidden, body)
+		}
 	}
 }

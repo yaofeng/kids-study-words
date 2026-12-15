@@ -155,7 +155,10 @@
   function setBusy(busy) {
     state.busy = busy;
     if (stopBtn) stopBtn.hidden = !busy;
-    if (sendBtn) sendBtn.disabled = busy || !state.enabled;
+    if (sendBtn) {
+      sendBtn.hidden = busy;
+      sendBtn.disabled = !state.enabled;
+    }
   }
 
   function closeStream() {
