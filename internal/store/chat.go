@@ -717,6 +717,14 @@ func (s *Store) FinishChatRun(ctx context.Context, p FinishChatRunParams) (ChatM
 	}, nil
 }
 
+// ChatMessageByID loads one message scoped through its session's owner.
+func (s *Store) ChatMessageByID(ctx context.Context, userID, messageID int64) (ChatMessage, error) {
+	return scanChatMessage(s.db.QueryRowContext(ctx, `
+		SELECT m.id, m.session_id, m.seq, m.role, m.blocks_json, m.status, m.created_at
+		FROM chat_messages m JOIN chat_sessions s ON s.id = m.session_id
+		WHERE m.id = ? AND s.user_id = ?`, messageID, userID))
+}
+
 // ChatRunByRunID loads one run owned by userID.
 func (s *Store) ChatRunByRunID(ctx context.Context, userID int64, runID string) (ChatRun, error) {
 	return scanChatRun(s.db.QueryRowContext(ctx,
