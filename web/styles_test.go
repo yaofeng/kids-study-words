@@ -272,3 +272,14 @@ func TestReportListLinkFillsCard(t *testing.T) {
 		t.Fatal(".report-list-link must fill the card")
 	}
 }
+
+func TestReportListLinkCoversWholeCard(t *testing.T) {
+	css := readInputCSS(t)
+	link := ruleBlock(css, ".report-list-link")
+	if !strings.Contains(link, "display: block") || !strings.Contains(link, "padding: 1rem 1.25rem") {
+		t.Fatal(".report-list-link must cover the card including its padding")
+	}
+	if item := ruleBlock(css, ".report-list-item"); !strings.Contains(item, "padding: 0") {
+		t.Fatal(".report-list-item must not keep padding outside the link")
+	}
+}

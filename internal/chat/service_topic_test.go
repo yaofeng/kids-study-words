@@ -350,3 +350,84 @@ func TestTopicCheckCallsShareRunBudget(t *testing.T) {
 }
 
 func store_ChatRunStatusDone() string { return "done" }
+
+func TestStopDuringTopicCheckReportsCanceled(t *testing.T) {
+	t.Run("input", func(t *testing.T) {
+		started := make(chan struct{})
+		topics := &fakeTopics{inputFn: func(ctx context.Context, _ *agentruntime.CallBudget, _ []agentruntime.Message, _ string) (InputDecision, error) {
+			close(started)
+			<-ctx.Done()
+			return InputDecision{}, ctx.Err()
+		}}
+		agent := &scriptedAgent{}
+		f := newTopicFixture(t, agent, topics)
+		res := f.send("问问题", "k1")
+		<-started
+		if err := f.svc.Cancel(context.Background(), f.user.ID, res.SessionID, res.RunID); err != nil {
+			t.Fatal(err)
+		}
+		assertCanceledRun(t, f, res)
+	})
+	t.Run("tool", func(t *testing.T) {
+		started := make(chan struct{})
+		topics := &fakeTopics{toolFn: func(ctx context.Context, _ *agentruntime.CallBudget, _ []agentruntime.Message, _, _, _ string) (bool, error) {
+			close(started)
+			<-ctx.Done()
+			return false, ctx.Err()
+		}}
+		agent := &scriptedAgent{}
+		agent.run = func(ctx context.Context, req agentruntime.RunRequest, yield func(agentruntime.Event, error) bool) error {
+			tool := findTool(t, req, "list_words")
+			_, _ = tool.Invoke(ctx, map[string]any{"notebook_id": float64(1)})
+			return ctx.Err()
+		}
+		f := newTopicFixture(t, agent, topics)
+		res := f.send("问问题", "k1")
+		<-started
+		if err := f.svc.Cancel(context.Background(), f.user.ID, res.SessionID, res.RunID); err != nil {
+			t.Fatal(err)
+		}
+		assertCanceledRun(t, f, res)
+	})
+	t.Run("output", func(t *testing.T) {
+		started := make(chan struct{})
+		topics := &fakeTopics{outputFn: func(ctx context.Context, _ *agentruntime.CallBudget, _ []agentruntime.Message, _ string, _ Phase) (bool, error) {
+			close(started)
+			<-ctx.Done()
+			return false, ctx.Err()
+		}}
+		agent := &scriptedAgent{}
+		agent.run = func(ctx context.Context, req agentruntime.RunRequest, yield func(agentruntime.Event, error) bool) error {
+			yield(agentruntime.Event{Kind: agentruntime.EventTextDelta, Text: "你好。"}, nil)
+			return ctx.Err()
+		}
+		f := newTopicFixture(t, agent, topics)
+		res := f.send("问问题", "k1")
+		<-started
+		if err := f.svc.Cancel(context.Background(), f.user.ID, res.SessionID, res.RunID); err != nil {
+			t.Fatal(err)
+		}
+		assertCanceledRun(t, f, res)
+	})
+}
+
+func assertCanceledRun(t *testing.T, f *chatFixture, res SendResult) {
+	t.Helper()
+	run := f.waitRunDone(res.RunID)
+	if run.Status != "canceled" || run.ErrorCode != "" {
+		t.Fatalf("run = %+v, want canceled without error code", run)
+	}
+	events := collectEventsForRecall(t, f, res)
+	sawCanceled := false
+	for _, ev := range events {
+		if ev.Type == EventError {
+			t.Fatalf("canceled run emitted error event: %+v", ev)
+		}
+		if ev.Type == EventCanceled {
+			sawCanceled = true
+		}
+	}
+	if !sawCanceled {
+		t.Fatalf("missing canceled event: %+v", events)
+	}
+}

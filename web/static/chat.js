@@ -170,53 +170,57 @@
     state.lastAssistantText = null;
   }
 
-  function ensureAssistantBubble() {
+  function ensureAssistantBubble(target) {
+    var scope = target || messagesEl;
     if (state.lastAssistantEl) return state.lastAssistantText;
     var bubble = document.createElement("div");
     bubble.className = "chat-message assistant";
     var textNode = document.createTextNode("");
     bubble.appendChild(textNode);
-    messagesEl.appendChild(bubble);
-    messagesEl.scrollTop = messagesEl.scrollHeight;
+    scope.appendChild(bubble);
+    if (scope === messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
     state.lastAssistantEl = bubble;
     state.lastAssistantText = textNode;
     return textNode;
   }
 
-  function appendAssistantText(text) {
-    var node = ensureAssistantBubble();
+  function appendAssistantText(text, target) {
+    var node = ensureAssistantBubble(target);
     node.textContent = node.textContent + text;
-    messagesEl.scrollTop = messagesEl.scrollHeight;
+    if (!target || target === messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
   }
 
-  function renderUserMessage(text, contextLabel) {
+  function renderUserMessage(text, contextLabel, target) {
+    var scope = target || messagesEl;
     var bubble = document.createElement("div");
     bubble.className = "chat-message user";
     var content = text;
     if (contextLabel) content = "[" + contextLabel + "]\n" + text;
     bubble.textContent = content;
-    messagesEl.appendChild(bubble);
-    messagesEl.scrollTop = messagesEl.scrollHeight;
+    scope.appendChild(bubble);
+    if (scope === messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
   }
 
-  function renderToolStatus(ev) {
-    var chips = messagesEl.querySelectorAll('[data-chat-tool="' + (ev.tool || "") + '"]');
+  function renderToolStatus(ev, target) {
+    var scope = target || messagesEl;
+    var chips = scope.querySelectorAll('[data-chat-tool="' + (ev.tool || "") + '"]');
     var chip = chips.length ? chips[chips.length - 1] : null;
     if (!chip || ev.state === "running") {
       chip = document.createElement("div");
       chip.className = "chat-tool-status";
       chip.setAttribute("data-chat-tool", ev.tool || "");
-      messagesEl.appendChild(chip);
+      scope.appendChild(chip);
     }
     chip.textContent = ev.label || "";
     chip.className = "chat-tool-status" +
       (ev.state === "done" ? " is-done" : "") +
       (ev.state === "failed" ? " is-failed" : "");
-    messagesEl.scrollTop = messagesEl.scrollHeight;
+    if (scope === messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
   }
 
-  function proposalCard(proposalID) {
-    var existing = messagesEl.querySelector('[data-chat-proposal="' + proposalID + '"]');
+  function proposalCard(proposalID, target) {
+    var scope = target || messagesEl;
+    var existing = scope.querySelector('[data-chat-proposal="' + proposalID + '"]');
     if (existing) return existing;
     var card = document.createElement("div");
     card.className = "chat-proposal";
@@ -236,7 +240,7 @@
     var status = document.createElement("div");
     status.className = "chat-proposal-status";
     card.appendChild(status);
-    messagesEl.appendChild(card);
+    scope.appendChild(card);
     return card;
   }
 
@@ -244,9 +248,9 @@
     return "/api/chat/proposals/" + encodeURIComponent(proposalID) + "/" + action;
   }
 
-  function updateProposalCard(ev) {
+  function updateProposalCard(ev, target) {
     if (!ev.proposal_id) return;
-    var card = proposalCard(ev.proposal_id);
+    var card = proposalCard(ev.proposal_id, target);
     var subject = card.querySelector(".chat-proposal-subject");
     var change = card.querySelector(".chat-proposal-change");
     var impact = card.querySelector(".chat-proposal-impact");
@@ -294,7 +298,7 @@
       var buttons = actions.querySelectorAll("button");
       for (var i = 0; i < buttons.length; i++) buttons[i].disabled = true;
     }
-    messagesEl.scrollTop = messagesEl.scrollHeight;
+    if (!target || target === messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
   }
 
   function decideProposal(proposalID, action, card) {
@@ -318,20 +322,41 @@
     });
   }
 
-  function renderBlock(block) {
+  function renderBlock(block, target) {
     if (!block || !block.type) return;
+    var scope = target || messagesEl;
     if (block.type === "text") {
-      appendAssistantText(block.text || "");
+      appendAssistantText(block.text || "", scope);
     } else if (block.type === "tool") {
-      renderToolStatus({ tool: block.tool, label: block.label, state: block.ok === false ? "failed" : "done" });
+      renderToolStatus({ tool: block.tool, label: block.label, state: block.ok === false ? "failed" : "done" }, scope);
     } else if (block.type === "proposal") {
-      updateProposalCard(block);
+      updateProposalCard(block, scope);
     } else if (block.type === "context") {
       var note = document.createElement("div");
       note.className = "chat-message context-note";
       note.textContent = block.label || "";
-      if (block.label) messagesEl.appendChild(note);
+      if (block.label) scope.appendChild(note);
     }
+  }
+
+  function renderMessageInto(target, msg) {
+    resetAssistantBubble();
+    var blocks = msg.blocks || [];
+    if (msg.role === "user") {
+      var text = "";
+      var label = "";
+      blocks.forEach(function (b) {
+        if (b.type === "text") text += b.text || "";
+        if (b.type === "context") label = b.label || "";
+      });
+      renderUserMessage(text, label, target);
+    } else {
+      blocks.forEach(function (b) {
+        if (b.type === "text") renderBlock({ type: "text", text: b.text }, target);
+        else if (b.type === "tool" || b.type === "proposal" || b.type === "context") renderBlock(b, target);
+      });
+    }
+    resetAssistantBubble();
   }
 
   function renderMessages(messages) {
@@ -340,23 +365,7 @@
     state.proposals = {};
     (messages || []).forEach(function (msg) {
       resetAssistantBubble();
-      if (msg.role === "user") {
-        var blocks = msg.blocks || [];
-        var text = "";
-        var label = "";
-        blocks.forEach(function (b) {
-          if (b.type === "text") text += b.text || "";
-          if (b.type === "context") label = b.label || "";
-        });
-        renderUserMessage(text, label);
-      } else {
-        var blocks = msg.blocks || [];
-        blocks.forEach(function (b) {
-          if (b.type === "text") renderBlock({ type: "text", text: b.text });
-          else if (b.type === "tool") renderBlock(b);
-          else if (b.type === "proposal") renderBlock(b);
-        });
-      }
+      renderMessageInto(messagesEl, msg);
     });
     if (messagesEl.lastChild) resetAssistantBubble();
   }
@@ -665,30 +674,9 @@
       if (gen !== state.generation || !res.ok || !res.data) return;
       var previousHeight = messagesEl.scrollHeight;
       var fragment = document.createDocumentFragment();
-      var holder = document.createElement("div");
-      holder.style.display = "none";
-      document.body.appendChild(holder);
       (res.data.messages || []).forEach(function (msg) {
-        if (msg.role === "user") {
-          var text = "";
-          (msg.blocks || []).forEach(function (b) { if (b.type === "text") text += b.text || ""; });
-          var bubble = document.createElement("div");
-          bubble.className = "chat-message user";
-          bubble.textContent = text;
-          holder.appendChild(bubble);
-        } else {
-          (msg.blocks || []).forEach(function (b) {
-            if (b.type === "text") {
-              var bubble2 = document.createElement("div");
-              bubble2.className = "chat-message assistant";
-              bubble2.textContent = b.text || "";
-              holder.appendChild(bubble2);
-            }
-          });
-        }
+        renderMessageInto(fragment, msg);
       });
-      while (holder.firstChild) fragment.appendChild(holder.firstChild);
-      document.body.removeChild(holder);
       messagesEl.insertBefore(fragment, messagesEl.firstChild);
       state.hasMore = !!res.data.has_more;
       state.nextBefore = res.data.next_before || 0;
@@ -699,13 +687,20 @@
   }
 
   function positionPanelForKeyboard() {
-    if (!panel || !window.visualViewport) return;
-    var vv = window.visualViewport;
-    if (window.innerWidth < 768) {
-      panel.style.maxHeight = Math.max(220, Math.min(vv.height - 24, window.innerHeight * 0.85)) + "px";
+    if (!panel) return;
+    if (window.innerWidth >= 768) {
+      panel.style.bottom = "";
+      panel.style.maxHeight = "";
+      return;
     }
+    var vv = window.visualViewport;
+    if (!vv) return;
+    var offsetBottom = Math.max(0, window.innerHeight - (vv.offsetTop + vv.height));
+    panel.style.bottom = offsetBottom + "px";
+    panel.style.maxHeight = Math.max(220, Math.min(vv.height - 24, window.innerHeight * 0.85)) + "px";
     if (document.activeElement === inputEl) {
       panel.scrollTop = panel.scrollHeight;
+      messagesEl.scrollTop = messagesEl.scrollHeight;
     }
   }
 
@@ -761,7 +756,7 @@
     sendMessage(inputEl.value);
   });
   inputEl.addEventListener("keydown", function (ev) {
-    if (ev.key === "Enter" && !ev.shiftKey) {
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && ev.keyCode !== 229) {
       ev.preventDefault();
       sendMessage(inputEl.value);
     }
@@ -774,7 +769,9 @@
 
   if (window.visualViewport) {
     window.visualViewport.addEventListener("resize", positionPanelForKeyboard);
+    window.visualViewport.addEventListener("scroll", positionPanelForKeyboard);
   }
+  window.addEventListener("resize", positionPanelForKeyboard);
   inputEl.addEventListener("focus", function () { setTimeout(positionPanelForKeyboard, 50); });
 
   if (!state.enabled) {

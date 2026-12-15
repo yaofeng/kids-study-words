@@ -589,6 +589,12 @@ func (s *Service) execute(ctx context.Context, ar *activeRun) {
 	if s.topics != nil {
 		decision, err := s.topics.CheckInput(ctx, budget, conversation, effectiveInput)
 		if err != nil {
+			if ctx.Err() != nil {
+				// The run context ended (user canceled or timed out) while the
+				// check was in flight; finalize will record canceled/timeout.
+				s.finalize(ctx, ar, err)
+				return
+			}
 			if errors.Is(err, agentruntime.ErrBudgetExceeded) {
 				ar.setFailure("agent_budget_exceeded", "这次回答步骤太多了，请换个简短的问题再试试。", true)
 			} else {
@@ -661,6 +667,9 @@ func (s *Service) execute(ctx context.Context, ar *activeRun) {
 			if s.topics != nil {
 				allowed, err := s.topics.CheckOutput(ctx, budget, conversation, recent+candidate, curPhase)
 				if err != nil {
+					if ctx.Err() != nil {
+						return false
+					}
 					if errors.Is(err, agentruntime.ErrBudgetExceeded) {
 						ar.setFailure("agent_budget_exceeded", "这次回答步骤太多了，请换个简短的问题再试试。", true)
 					} else {
@@ -878,6 +887,11 @@ func (s *Service) checkToolTopic(tctx context.Context, ar *activeRun, budget *ag
 	}
 	allowed, err := s.topics.CheckTool(tctx, budget, conversation, effectiveInput, toolName, argsJSON)
 	if err != nil {
+		if tctx.Err() != nil {
+			// User cancel or timeout ended the run; do not turn it into a
+			// topic-check failure.
+			return err
+		}
 		ar.setFailure("topic_check_failed", "检查暂时不可用，请稍后重试。", true)
 		if ar.cancel != nil {
 			ar.cancel()

@@ -1135,7 +1135,7 @@
 }
 
 .report-list-item {
-  padding: 1rem 1.25rem;
+  padding: 0;
 }
 
 .report-list-when {
@@ -1144,7 +1144,7 @@
   text-decoration: none;
 }
 
-.report-list-link { display: block; color: inherit; text-decoration: none; border-radius: inherit; }
+.report-list-link { display: block; padding: 1rem 1.25rem; color: inherit; text-decoration: none; border-radius: inherit; }
 .report-list-link:hover { text-decoration: underline; }
 .report-list-link:focus-visible { outline: 3px solid #1F73D6; outline-offset: 4px; }
 

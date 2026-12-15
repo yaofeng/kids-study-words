@@ -109,3 +109,23 @@ func TestChatJSMessageAndProposalRenderingContracts(t *testing.T) {
 		t.Fatal("renderMessages must reset the assistant bubble between messages")
 	}
 }
+
+func TestChatJSInteractionFixes(t *testing.T) {
+	js, err := os.ReadFile("../../web/static/chat.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(js)
+	if !strings.Contains(src, "renderMessageInto(fragment, msg)") || !strings.Contains(src, "renderMessageInto(messagesEl, msg)") {
+		t.Fatal("history pagination must share renderMessageInto with renderMessages")
+	}
+	if strings.Contains(src, "bubble2") {
+		t.Fatal("loadOlderMessages still has its own text-only renderer")
+	}
+	if !strings.Contains(src, "!ev.isComposing") {
+		t.Fatal("Enter handling must ignore IME composition")
+	}
+	if !strings.Contains(src, "vv.offsetTop") || !strings.Contains(src, "panel.style.bottom") {
+		t.Fatal("mobile keyboard handling must position the panel using visualViewport offset")
+	}
+}
