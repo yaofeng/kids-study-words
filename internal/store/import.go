@@ -151,6 +151,10 @@ func (s *Store) Import(ctx context.Context, userID int64, f ExportFile, mode Imp
 	if err := ValidateExport(f); err != nil {
 		return stats, err
 	}
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return stats, err
+	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -159,20 +163,21 @@ func (s *Store) Import(ctx context.Context, userID int64, f ExportFile, mode Imp
 	defer tx.Rollback()
 
 	if mode == ImportOverwrite {
-		// Deleting notebooks cascades to their words, groups, and members.
-		if _, err := tx.ExecContext(ctx, `DELETE FROM recall_logs WHERE user_id = ?`, userID); err != nil {
+		// Deleting the current child's notebooks cascades to their words,
+		// groups, and members; other children stay untouched.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM recall_logs WHERE user_id = ? AND child_id = ?`, userID, childID); err != nil {
 			return stats, fmt.Errorf("clear logs: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM notebooks WHERE user_id = ?`, userID); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM notebooks WHERE user_id = ? AND child_id = ?`, userID, childID); err != nil {
 			return stats, fmt.Errorf("clear notebooks: %w", err)
 		}
 	}
 
-	nbIDs, err := existingNotebooks(ctx, tx, userID)
+	nbIDs, err := existingNotebooks(ctx, tx, childID)
 	if err != nil {
 		return stats, err
 	}
-	existingDefault, err := defaultNotebookID(ctx, tx, userID)
+	existingDefault, err := defaultNotebookID(ctx, tx, childID)
 	if err != nil {
 		return stats, err
 	}
@@ -184,8 +189,8 @@ func (s *Store) Import(ctx context.Context, userID int64, f ExportFile, mode Imp
 		id, exists := nbIDs[key]
 		if !exists {
 			res, err := tx.ExecContext(ctx,
-				`INSERT INTO notebooks (user_id, name, is_default, created_at, updated_at) VALUES (?, ?, 0, ?, ?)`,
-				userID, name, formatTime(TimeNow()), formatTime(TimeNow()))
+				`INSERT INTO notebooks (user_id, child_id, name, is_default, created_at, updated_at) VALUES (?, ?, ?, 0, ?, ?)`,
+				userID, childID, name, formatTime(TimeNow()), formatTime(TimeNow()))
 			if err != nil {
 				return stats, fmt.Errorf("create notebook %q: %w", name, err)
 			}
@@ -223,7 +228,7 @@ func (s *Store) Import(ctx context.Context, userID int64, f ExportFile, mode Imp
 		}
 	}
 
-	logsAdded, err := importLogs(ctx, tx, userID, f.RecallLogs, mode, nbIDs)
+	logsAdded, err := importLogs(ctx, tx, userID, childID, f.RecallLogs, mode, nbIDs)
 	if err != nil {
 		return stats, err
 	}
@@ -231,25 +236,26 @@ func (s *Store) Import(ctx context.Context, userID int64, f ExportFile, mode Imp
 
 	// Exactly one default notebook: keep the current one when valid, else use
 	// the file's marker, else the first notebook.
-	if existingDefault == 0 || !notebookExists(ctx, tx, userID, existingDefault) {
+	if existingDefault == 0 || !notebookExists(ctx, tx, childID, existingDefault) {
 		target := fileDefaultID
 		if target == 0 {
 			target = firstNBID
 		}
 		if target == 0 {
 			if err := tx.QueryRowContext(ctx,
-				`SELECT id FROM notebooks WHERE user_id = ? ORDER BY id ASC LIMIT 1`, userID).Scan(&target); err != nil {
+				`SELECT id FROM notebooks WHERE child_id = ? ORDER BY id ASC LIMIT 1`, childID).Scan(&target); err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
 					return stats, errors.New("导入后没有生词本")
 				}
 				return stats, fmt.Errorf("pick default notebook: %w", err)
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE notebooks SET is_default = 0 WHERE user_id = ?`, userID); err != nil {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE notebooks SET is_default = 0 WHERE user_id = ? AND child_id = ?`, userID, childID); err != nil {
 			return stats, fmt.Errorf("clear default: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE notebooks SET is_default = 1 WHERE id = ? AND user_id = ?`, target, userID); err != nil {
+			`UPDATE notebooks SET is_default = 1 WHERE id = ? AND user_id = ? AND child_id = ?`, target, userID, childID); err != nil {
 			return stats, fmt.Errorf("set default: %w", err)
 		}
 	}
@@ -268,8 +274,8 @@ const (
 	wordUpdated
 )
 
-func existingNotebooks(ctx context.Context, tx *sql.Tx, userID int64) (map[string]int64, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id, name FROM notebooks WHERE user_id = ?`, userID)
+func existingNotebooks(ctx context.Context, tx *sql.Tx, childID int64) (map[string]int64, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, name FROM notebooks WHERE child_id = ?`, childID)
 	if err != nil {
 		return nil, fmt.Errorf("load notebooks: %w", err)
 	}
@@ -286,10 +292,10 @@ func existingNotebooks(ctx context.Context, tx *sql.Tx, userID int64) (map[strin
 	return out, rows.Err()
 }
 
-func defaultNotebookID(ctx context.Context, tx *sql.Tx, userID int64) (int64, error) {
+func defaultNotebookID(ctx context.Context, tx *sql.Tx, childID int64) (int64, error) {
 	var id int64
 	err := tx.QueryRowContext(ctx,
-		`SELECT id FROM notebooks WHERE user_id = ? AND is_default = 1 LIMIT 1`, userID).Scan(&id)
+		`SELECT id FROM notebooks WHERE child_id = ? AND is_default = 1 LIMIT 1`, childID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -299,10 +305,10 @@ func defaultNotebookID(ctx context.Context, tx *sql.Tx, userID int64) (int64, er
 	return id, nil
 }
 
-func notebookExists(ctx context.Context, tx *sql.Tx, userID, id int64) bool {
+func notebookExists(ctx context.Context, tx *sql.Tx, childID, id int64) bool {
 	var n int
 	if err := tx.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM notebooks WHERE id = ? AND user_id = ?`, id, userID).Scan(&n); err != nil {
+		`SELECT COUNT(*) FROM notebooks WHERE id = ? AND child_id = ?`, id, childID).Scan(&n); err != nil {
 		return false
 	}
 	return n > 0
@@ -506,11 +512,11 @@ func logKey(word string, reviewedAt time.Time, known bool) string {
 	return strings.ToLower(strings.TrimSpace(word)) + "\x00" + formatTime(reviewedAt) + "\x00" + fmt.Sprint(known)
 }
 
-func importLogs(ctx context.Context, tx *sql.Tx, userID int64, logs []ExportLog, mode ImportMode, nbIDs map[string]int64) (int, error) {
+func importLogs(ctx context.Context, tx *sql.Tx, userID, childID int64, logs []ExportLog, mode ImportMode, nbIDs map[string]int64) (int, error) {
 	seen := make(map[string]bool)
 	if mode == ImportMerge {
 		rows, err := tx.QueryContext(ctx,
-			`SELECT word, reviewed_at, known FROM recall_logs WHERE user_id = ?`, userID)
+			`SELECT word, reviewed_at, known FROM recall_logs WHERE user_id = ? AND child_id = ?`, userID, childID)
 		if err != nil {
 			return 0, fmt.Errorf("load existing logs: %w", err)
 		}
@@ -557,9 +563,9 @@ func importLogs(ctx context.Context, tx *sql.Tx, userID int64, logs []ExportLog,
 		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO recall_logs
-			  (user_id, notebook_id, notebook_name, word_id, word, known, proficiency_after, review_count, reviewed_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			userID, notebookID, l.Notebook, wordID, l.Word, boolInt(l.Known),
+			  (user_id, child_id, notebook_id, notebook_name, word_id, word, known, proficiency_after, review_count, reviewed_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			userID, childID, notebookID, l.Notebook, wordID, l.Word, boolInt(l.Known),
 			l.ProficiencyAfter, l.ReviewCount, formatTime(l.ReviewedAt)); err != nil {
 			return added, fmt.Errorf("insert log %q: %w", l.Word, err)
 		}

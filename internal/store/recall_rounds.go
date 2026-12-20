@@ -12,10 +12,14 @@ func (s *Store) RecallLogsByRound(ctx context.Context, userID int64, roundID str
 	if roundID == "" {
 		return []RecallLog{}, nil
 	}
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+recallLogColumns+`
 		FROM recall_logs
-		WHERE user_id = ? AND round_id = ?
-		ORDER BY reviewed_at ASC, id ASC`, userID, roundID)
+		WHERE user_id = ? AND child_id = ? AND round_id = ?
+		ORDER BY reviewed_at ASC, id ASC`, userID, childID, roundID)
 	if err != nil {
 		return nil, fmt.Errorf("recall logs by round: %w", err)
 	}
@@ -41,11 +45,15 @@ func (s *Store) RoundHasLogs(ctx context.Context, userID, notebookID int64, roun
 	if roundID == "" {
 		return false, nil
 	}
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return false, err
+	}
 	var exists int
 	if err := s.db.QueryRowContext(ctx, `
 		SELECT EXISTS(SELECT 1 FROM recall_logs
-			WHERE user_id = ? AND notebook_id = ? AND round_id = ?)`,
-		userID, notebookID, roundID).Scan(&exists); err != nil {
+			WHERE user_id = ? AND child_id = ? AND notebook_id = ? AND round_id = ?)`,
+		userID, childID, notebookID, roundID).Scan(&exists); err != nil {
 		return false, fmt.Errorf("round has logs: %w", err)
 	}
 	return exists == 1, nil

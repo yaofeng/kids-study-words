@@ -31,6 +31,7 @@ var (
 // read, which is what the MCP tools use.
 type Scope struct {
 	UserID     int64
+	ChildID    int64
 	ReportDate string     // 报告日 "2006-01-02"；MCP 普通调用为空
 	Cutoff     *time.Time // nil = 当前状态（MCP 普通调用）
 	Loc        *time.Location
@@ -65,6 +66,15 @@ func NewToolbox(st *store.Store, scope Scope) *Toolbox {
 // MCP-style reads (no report date or cutoff).
 var errReportScopeRequired = errors.New("report: 该工具仅用于日报生成，需要报告日期和截止时间")
 
+// scopedCtx attaches the scope's child to ctx so store calls stay inside the
+// child boundary even when the caller's context has none (plain MCP reads).
+func (t *Toolbox) scopedCtx(ctx context.Context) context.Context {
+	if t.scope.ChildID > 0 {
+		return store.WithChild(ctx, t.scope.UserID, t.scope.ChildID)
+	}
+	return ctx
+}
+
 // location returns the scope's timezone, defaulting like the store does.
 func (t *Toolbox) location() *time.Location {
 	if t.scope.Loc == nil {
@@ -97,7 +107,7 @@ func (t *Toolbox) reportData(ctx context.Context) (store.ReportData, error) {
 			t.reportErr = err
 			return
 		}
-		data, err := t.store.LoadReportData(ctx, t.scope.UserID, date, *t.scope.Cutoff, loc)
+		data, err := t.store.LoadReportData(t.scopedCtx(ctx), t.scope.UserID, date, *t.scope.Cutoff, loc)
 		if err != nil {
 			t.reportErr = fmt.Errorf("report: load report data: %w", err)
 			return

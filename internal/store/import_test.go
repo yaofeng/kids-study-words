@@ -398,3 +398,64 @@ func TestValidateExportRejectsMalformed(t *testing.T) {
 		}
 	}
 }
+
+func TestImportOverwriteKeepsOtherChildrenDefaultNotebook(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	u, defaultNB, err := st.CreateFirstUser(ctx, "parent", "hash", "默认生词本")
+	if err != nil {
+		t.Fatal(err)
+	}
+	children, err := st.ListChildren(ctx, u.ID)
+	if err != nil || len(children) != 1 {
+		t.Fatalf("children=%+v err=%v", children, err)
+	}
+	childA := children[0]
+	if _, err := st.CreateNotebook(ctx, u.ID, "阅读本"); err != nil {
+		t.Fatal(err)
+	}
+	childB, childBNB, err := st.CreateChild(ctx, u.ID, "小明")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	doc := ExportFile{Format: "study-words", Version: 2, Notebooks: []ExportNotebook{{
+		Name: "全新", IsDefault: true, Words: []ExportWord{{Word: "apple", Proficiency: 5}},
+	}}}
+	// Overwrite the second child: deleting its notebooks triggers the
+	// "clear default" branch in Import. Child A's flags must stay untouched.
+	if _, err := st.Import(childCtx(u.ID, childB.ID), u.ID, doc, ImportOverwrite); err != nil {
+		t.Fatal(err)
+	}
+
+	nbsA, err := st.ListNotebooks(childCtx(u.ID, childA.ID), u.ID)
+	if err != nil || len(nbsA) != 2 {
+		t.Fatalf("child A notebooks=%+v err=%v", nbsA, err)
+	}
+	defaultsA := 0
+	for _, nb := range nbsA {
+		if nb.IsDefault {
+			defaultsA++
+			if nb.ID != defaultNB.ID || nb.Name != "默认生词本" {
+				t.Fatalf("child A default changed to %+v", nb)
+			}
+		}
+	}
+	if defaultsA != 1 {
+		t.Fatalf("child A default notebooks=%d, want 1: %+v", defaultsA, nbsA)
+	}
+	defA, err := st.DefaultNotebook(childCtx(u.ID, childA.ID), u.ID)
+	if err != nil || defA.ID != defaultNB.ID {
+		t.Fatalf("child A DefaultNotebook()=%+v err=%v", defA, err)
+	}
+
+	nbsB, err := st.ListNotebooks(childCtx(u.ID, childB.ID), u.ID)
+	if err != nil || len(nbsB) != 1 || nbsB[0].Name != "全新" || !nbsB[0].IsDefault {
+		t.Fatalf("child B notebooks=%+v err=%v", nbsB, err)
+	}
+	_ = childBNB
+	defB, err := st.DefaultNotebook(childCtx(u.ID, childB.ID), u.ID)
+	if err != nil || defB.Name != "全新" || !defB.IsDefault {
+		t.Fatalf("child B DefaultNotebook()=%+v err=%v", defB, err)
+	}
+}

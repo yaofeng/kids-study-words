@@ -124,7 +124,7 @@ func (t *Toolbox) QueryRecallLogs(ctx context.Context, q RecallLogQuery) (Recall
 		return RecallLogPage{}, fmt.Errorf("排序方式只能是 desc 或 asc")
 	}
 
-	logs, total, err := t.store.QueryRecallLogs(ctx, t.scope.UserID, filter)
+	logs, total, err := t.store.QueryRecallLogs(t.scopedCtx(ctx), t.scope.UserID, filter)
 	if err != nil {
 		return RecallLogPage{}, fmt.Errorf("report: query recall logs: %w", err)
 	}

@@ -77,13 +77,17 @@ func (s *Store) ListWordGroups(ctx context.Context, notebookID int64) ([]WordGro
 	return out, rows.Err()
 }
 
-// WordGroupByID loads one group scoped to its owning user.
+// WordGroupByID loads one group scoped to the current child of userID.
 func (s *Store) WordGroupByID(ctx context.Context, userID, groupID int64) (WordGroup, error) {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return WordGroup{}, err
+	}
 	row := s.db.QueryRowContext(ctx, `
 		SELECT `+wordGroupColumns+`
 		FROM word_groups g
 		JOIN notebooks n ON n.id = g.notebook_id
-		WHERE g.id = ? AND n.user_id = ?`, groupID, userID)
+		WHERE g.id = ? AND n.user_id = ? AND n.child_id = ?`, groupID, userID, childID)
 	return scanWordGroup(row)
 }
 

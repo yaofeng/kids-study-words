@@ -81,7 +81,7 @@ func (s *Scheduler) RunOnce(ctx context.Context) error {
 	if !s.active() {
 		return nil
 	}
-	users, err := s.store.ListUserIDs(ctx)
+	children, err := s.store.ListAllChildren(ctx)
 	if err != nil {
 		return err
 	}
@@ -94,20 +94,21 @@ func (s *Scheduler) RunOnce(ctx context.Context) error {
 		// The startup pass can run before 23:00; the timer pass handles the day.
 		return nil
 	}
-	for _, userID := range users {
+	for _, child := range children {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		attempted, err := s.store.HasTriggeredReportRun(ctx, userID, today, string(TriggerScheduled))
+		childCtx := store.WithChild(ctx, child.UserID, child.ID)
+		attempted, err := s.store.HasTriggeredReportRun(childCtx, child.UserID, today, string(TriggerScheduled))
 		if err != nil {
 			slog.Error("report scheduler: check scheduled run",
-				"user_id", userID, "date", today, "err", err)
+				"user_id", child.UserID, "child_id", child.ID, "date", today, "err", err)
 			continue
 		}
 		if attempted {
 			continue
 		}
-		rep, err := s.store.ReportByUserDate(ctx, userID, today)
+		rep, err := s.store.ReportByUserDate(childCtx, child.UserID, today)
 		switch {
 		case err == nil:
 			if rep.Status == store.ReportStatusSuccess && rep.CutoffAt != nil &&
@@ -118,11 +119,12 @@ func (s *Scheduler) RunOnce(ctx context.Context) error {
 			// Never attempted today: start a run.
 		default:
 			slog.Error("report scheduler: load report",
-				"user_id", userID, "date", today, "err", err)
+				"user_id", child.UserID, "child_id", child.ID, "date", today, "err", err)
 			continue
 		}
 		if _, err := s.coord.Start(ctx, StartParams{
-			UserID:  userID,
+			UserID:  child.UserID,
+			ChildID: child.ID,
 			Date:    today,
 			Trigger: TriggerScheduled,
 			Now:     now,
@@ -131,7 +133,7 @@ func (s *Scheduler) RunOnce(ctx context.Context) error {
 				continue
 			}
 			slog.Error("report scheduler: start scheduled run",
-				"user_id", userID, "date", today, "err", err)
+				"user_id", child.UserID, "child_id", child.ID, "date", today, "err", err)
 		}
 	}
 	return nil

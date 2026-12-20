@@ -11,6 +11,7 @@ import (
 type RecallLog struct {
 	ID               int64
 	UserID           int64
+	ChildID          int64
 	NotebookID       *int64
 	NotebookName     string
 	WordID           *int64
@@ -32,9 +33,13 @@ func (s *Store) ListRecallLogs(ctx context.Context, userID int64, notebookID *in
 		limit = 500
 	}
 
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
 	query := `SELECT ` + recallLogColumns + `
-	          FROM recall_logs WHERE user_id = ?`
-	args := []any{userID}
+	          FROM recall_logs WHERE user_id = ? AND child_id = ?`
+	args := []any{userID, childID}
 	if notebookID != nil {
 		query += ` AND notebook_id = ?`
 		args = append(args, *notebookID)

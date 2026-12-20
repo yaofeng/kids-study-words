@@ -73,7 +73,7 @@ func (t *Toolbox) LearningOverview(ctx context.Context) (LearningOverview, error
 		out.Trend = append(out.Trend, dayTrend(d))
 	}
 
-	notebooks, err := t.store.ListNotebooks(ctx, t.scope.UserID)
+	notebooks, err := t.store.ListNotebooks(t.scopedCtx(ctx), t.scope.UserID)
 	if err != nil {
 		return LearningOverview{}, fmt.Errorf("report: list notebooks for overview: %w", err)
 	}
@@ -81,7 +81,7 @@ func (t *Toolbox) LearningOverview(ctx context.Context) (LearningOverview, error
 	var buckets [11]int
 	wordsByID := make(map[int64]store.Word)
 	for _, nb := range notebooks {
-		words, err := t.store.ListWordsAtCutoff(ctx, nb.ID, cutoff)
+		words, err := t.store.ListWordsAtCutoff(t.scopedCtx(ctx), nb.ID, cutoff)
 		if err != nil {
 			return LearningOverview{}, fmt.Errorf("report: list words at cutoff: %w", err)
 		}
@@ -140,7 +140,7 @@ func (t *Toolbox) recentWrongWords(ctx context.Context, dayStart, cutoff time.Ti
 	from := dayStart.AddDate(0, 0, -overviewRecentWrongDays)
 	to := cutoff.Add(-time.Nanosecond) // RecallLogFilter.To is inclusive
 	known := false
-	logs, _, err := t.store.QueryRecallLogs(ctx, t.scope.UserID, store.RecallLogFilter{
+	logs, _, err := t.store.QueryRecallLogs(t.scopedCtx(ctx), t.scope.UserID, store.RecallLogFilter{
 		From:  &from,
 		To:    &to,
 		Known: &known,

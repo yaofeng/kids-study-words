@@ -9,17 +9,17 @@ import (
 func TestReportRoundTripAndUniqueKey(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()
-	u, _, err := st.CreateFirstUser(ctx, "parent", "hash", "默认生词本")
+	u, nb, err := st.CreateFirstUser(ctx, "parent", "hash", "默认生词本")
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 11, 15, 0, 0, 0, time.UTC)
 	if _, err := st.db.ExecContext(ctx, `INSERT INTO reports
-		(user_id, report_date, status, score, newly_learned_count, comment, next_step,
+		(user_id, child_id, report_date, status, score, newly_learned_count, comment, next_step,
 		 payload_json, model, cutoff_at, revision, trigger, attempt_count, last_attempt_status,
 		 last_error, last_attempt_at, generated_at, updated_at)
-		VALUES (?, '2026-12-11', 'success', 86, 4, '评语', '建议', '{"a":1}', 'm', ?, 2, 'manual', 1, 'success', '', ?, ?, ?)`,
-		u.ID, formatTime(now), formatTime(now), formatTime(now), formatTime(now)); err != nil {
+		VALUES (?, ?, '2026-12-11', 'success', 86, 4, '评语', '建议', '{"a":1}', 'm', ?, 2, 'manual', 1, 'success', '', ?, ?, ?)`,
+		u.ID, nb.ChildID, formatTime(now), formatTime(now), formatTime(now), formatTime(now)); err != nil {
 		t.Fatal(err)
 	}
 	r, err := st.ReportByUserDate(ctx, u.ID, "2026-12-11")
@@ -28,24 +28,24 @@ func TestReportRoundTripAndUniqueKey(t *testing.T) {
 		t.Fatalf("report=%+v err=%v", r, err)
 	}
 	if _, err := st.db.ExecContext(ctx, `INSERT INTO reports
-		(user_id, report_date, status, updated_at) VALUES (?, '2026-12-11', 'success', ?)`,
-		u.ID, formatTime(now)); err == nil {
-		t.Fatal("duplicate (user_id, report_date) must be rejected")
+		(user_id, child_id, report_date, status, updated_at) VALUES (?, ?, '2026-12-11', 'success', ?)`,
+		u.ID, nb.ChildID, formatTime(now)); err == nil {
+		t.Fatal("duplicate (child_id, report_date) must be rejected")
 	}
 }
 
 func TestListReportsOrderAndBefore(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()
-	u, _, err := st.CreateFirstUser(ctx, "parent", "hash", "默认生词本")
+	u, nb, err := st.CreateFirstUser(ctx, "parent", "hash", "默认生词本")
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 11, 15, 0, 0, 0, time.UTC)
 	for _, d := range []string{"2026-12-08", "2026-12-09", "2026-12-10"} {
 		if _, err := st.db.ExecContext(ctx, `INSERT INTO reports
-			(user_id, report_date, status, updated_at) VALUES (?, ?, 'success', ?)`,
-			u.ID, d, formatTime(now)); err != nil {
+			(user_id, child_id, report_date, status, updated_at) VALUES (?, ?, ?, 'success', ?)`,
+			u.ID, nb.ChildID, d, formatTime(now)); err != nil {
 			t.Fatal(err)
 		}
 	}

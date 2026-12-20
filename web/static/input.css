@@ -1795,3 +1795,119 @@
     width: min(570px, calc(100vw - 18rem - 2rem));
   }
 }
+
+/* Multi-child selection and settings cards. */
+@layer components {
+  .app-main-plain {
+    padding: 2rem 1rem 3rem;
+    padding-top: calc(2rem + env(safe-area-inset-top));
+    padding-bottom: calc(3rem + env(safe-area-inset-bottom));
+    padding-left: max(1rem, env(safe-area-inset-left));
+    padding-right: max(1rem, env(safe-area-inset-right));
+  }
+
+  @media (min-width: 768px) {
+    .app-main-plain {
+      padding: 2.5rem 1rem 3rem;
+      padding-left: max(1rem, env(safe-area-inset-left));
+    }
+  }
+
+  .select-child-page {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    max-width: 36rem;
+    margin: 2rem auto 0;
+  }
+
+  .child-select-form {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+  }
+
+  .child-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+    gap: .75rem;
+  }
+
+  .child-card {
+    display: flex;
+    flex-direction: column;
+    gap: .65rem;
+    padding: .85rem;
+    border-radius: 1.25rem;
+    background: rgba(255, 255, 255, .55);
+    border: 1px solid var(--glass-border);
+    box-shadow: var(--glass-shadow);
+  }
+
+  .child-card.is-active {
+    border-color: #1F73D6;
+    background: rgba(226, 242, 255, .82);
+  }
+
+  .child-switch-form {
+    margin: 0;
+  }
+
+  .child-switch-btn {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    width: 100%;
+    min-height: 44px;
+    padding: .25rem;
+    font-size: 1.05rem;
+    color: inherit;
+    background: transparent;
+    border: 0;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .child-card-name {
+    font-weight: 800;
+    overflow-wrap: anywhere;
+  }
+
+  .child-option {
+    flex-direction: row;
+    align-items: center;
+    cursor: pointer;
+    min-height: 56px;
+  }
+
+  .child-option input {
+    width: 1.25rem;
+    height: 1.25rem;
+    flex: none;
+    accent-color: #1F73D6;
+  }
+
+  .child-option:has(input:checked) {
+    border-color: #1F73D6;
+    background: rgba(226, 242, 255, .86);
+  }
+
+  .child-add-form {
+    margin-bottom: 0;
+  }
+
+  .child-import-item {
+    display: flex;
+    flex-direction: column;
+    gap: .75rem;
+  }
+
+  .child-import-conflict {
+    display: flex;
+    flex-direction: column;
+    gap: .6rem;
+    padding-top: .75rem;
+    border-top: 2px dashed rgba(30, 45, 66, .15);
+  }
+}

@@ -26,6 +26,9 @@ type Base struct {
 	Active          string
 	Notebooks       []store.Notebook
 	DefaultNotebook *store.Notebook
+	Children        []store.Child
+	ActiveChild     *store.Child
+	HideNav         bool
 	Flash           string
 	Error           string
 	Version         string
@@ -160,7 +163,8 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	s.renderError(w, r, http.StatusInternalServerError, "哎呀，出了点问题，请稍后再试。")
 }
 
-// renderError shows the friendly error page.
+// renderError shows the friendly error page. Signed-in users keep the global
+// navigation (child switching lives only on the settings page).
 func (s *Server) renderError(w http.ResponseWriter, r *http.Request, status int, msg string) {
 	data := Base{
 		Title:        http.StatusText(status),

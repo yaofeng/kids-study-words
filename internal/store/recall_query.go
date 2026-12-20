@@ -27,7 +27,7 @@ type RecallLogFilter struct {
 
 // recallLogColumns is the column list shared by recall log scans, in the order
 // scanRecallLog expects.
-const recallLogColumns = `id, user_id, notebook_id, notebook_name, word_id, word,
+const recallLogColumns = `id, user_id, child_id, notebook_id, notebook_name, word_id, word,
 	known, proficiency_after, review_count, reviewed_at, round_id`
 
 // scanRecallLog scans one recall_logs row, converting nullable IDs and the
@@ -38,7 +38,7 @@ func scanRecallLog(row interface{ Scan(...any) error }) (RecallLog, error) {
 	var wordID sql.NullInt64
 	var known int
 	var reviewed string
-	if err := row.Scan(&l.ID, &l.UserID, &notebook, &l.NotebookName, &wordID, &l.Word,
+	if err := row.Scan(&l.ID, &l.UserID, &l.ChildID, &notebook, &l.NotebookName, &wordID, &l.Word,
 		&known, &l.ProficiencyAfter, &l.ReviewCount, &reviewed, &l.RoundID); err != nil {
 		return RecallLog{}, fmt.Errorf("scan recall log: %w", err)
 	}
@@ -62,8 +62,12 @@ func scanRecallLog(row interface{ Scan(...any) error }) (RecallLog, error) {
 // descending unless f.Ascending, and the order is stable. Empty results are a
 // non-nil empty slice.
 func (s *Store) QueryRecallLogs(ctx context.Context, userID int64, f RecallLogFilter) ([]RecallLog, int, error) {
-	where := []string{"user_id = ?"}
-	args := []any{userID}
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return nil, 0, err
+	}
+	where := []string{"user_id = ?", "child_id = ?"}
+	args := []any{userID, childID}
 	if f.From != nil {
 		where = append(where, "reviewed_at >= ?")
 		args = append(args, formatTime(*f.From))

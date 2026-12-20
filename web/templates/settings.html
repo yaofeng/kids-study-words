@@ -6,6 +6,83 @@
 
 {{if .Error}}<p class="alert alert-error" role="alert">{{.Error}}</p>{{end}}
 
+<section class="card settings-section" id="children">
+  <h2 class="settings-title">当前儿童</h2>
+  <p class="muted-text">每个儿童有独立的生词本、单词、分组、回忆记录和学习报告。点击儿童卡片即可切换，页面数据会刷新为所选儿童。</p>
+  <div class="child-grid">
+    {{range .Children}}
+    <div class="child-card{{if eq .ID $.ActiveChild.ID}} is-active{{end}}">
+      <form method="post" action="/children/switch" class="child-switch-form">
+        {{template "csrf" $}}
+        <input type="hidden" name="child_id" value="{{.ID}}">
+        <input type="hidden" name="next" value="/settings">
+        <button class="child-switch-btn" type="submit"{{if eq .ID $.ActiveChild.ID}} aria-current="true"{{end}}>
+          <span class="child-card-name">{{.Name}}</span>
+          {{if eq .ID $.ActiveChild.ID}}<span class="badge badge-default">当前</span>{{end}}
+        </button>
+      </form>
+      <form method="post" action="/settings/children/{{.ID}}/rename" class="rename-form">
+        {{template "csrf" $}}
+        <input class="input" type="text" name="name" value="{{.Name}}" maxlength="40" aria-label="儿童名称">
+        <button class="btn btn-small" type="submit">改名</button>
+      </form>
+      {{if gt (len $.Children) 1}}
+      <details class="settings-details">
+        <summary class="settings-summary">删除儿童</summary>
+        <form method="post" action="/settings/children/{{.ID}}/delete" class="form-stack settings-form">
+          {{template "csrf" $}}
+          {{if eq .ID $.ActiveChild.ID}}
+          <label class="field">
+            <span class="field-label">删除后切换到哪个儿童</span>
+            <select class="input select" name="keep_child_id" required>
+              {{range $.Children}}{{if ne .ID $.ActiveChild.ID}}<option value="{{.ID}}">{{.Name}}</option>{{end}}{{end}}
+            </select>
+          </label>
+          {{end}}
+          <label class="field">
+            <span class="field-label">输入当前账号密码确认删除</span>
+            <input class="input" type="password" name="password" autocomplete="current-password" required>
+          </label>
+          <label class="choice">
+            <input type="checkbox" name="confirm" value="yes">
+            <span>我确认删除「{{.Name}}」及该儿童的全部学习数据，删除后无法恢复</span>
+          </label>
+          <button class="btn btn-danger" type="submit" data-confirm="删除「{{.Name}}」及该儿童的全部学习数据？">删除「{{.Name}}」</button>
+        </form>
+      </details>
+      {{else}}
+      <p class="muted-text">这是最后一个儿童，不能删除。</p>
+      {{end}}
+    </div>
+    {{end}}
+  </div>
+  <form method="post" action="/settings/children" class="create-row child-add-form">
+    {{template "csrf" .}}
+    <label class="field grow">
+      <span class="field-label">新增儿童</span>
+      <input class="input" type="text" name="name" maxlength="40" placeholder="比如：小明" required>
+    </label>
+    <button class="btn btn-primary" type="submit">新增</button>
+  </form>
+</section>
+
+<section class="card settings-section" id="import-children">
+  <h2 class="settings-title">从其他账号导入儿童</h2>
+  <p class="muted-text">输入来源账号的用户名和密码后，可以选择一个或多个儿童导入当前账号。来源凭据只用于本次验证，不会保存。</p>
+  <form method="post" action="/settings/children/import" class="form-stack">
+    {{template "csrf" .}}
+    <label class="field">
+      <span class="field-label">来源账号用户名</span>
+      <input class="input" type="text" name="source_username" autocomplete="off" required>
+    </label>
+    <label class="field">
+      <span class="field-label">来源账号密码</span>
+      <input class="input" type="password" name="source_password" autocomplete="off" required>
+    </label>
+    <button class="btn btn-primary" type="submit">查看来源儿童</button>
+  </form>
+</section>
+
 <section class="card settings-section">
   <h2 class="settings-title">账户</h2>
   <p class="muted-text">当前用户：<strong>{{.User.Username}}</strong></p>
@@ -70,7 +147,7 @@
 
 <section class="card settings-section">
   <h2 class="settings-title">导出数据</h2>
-  <p class="muted-text">导出文件包含生词本、分组、单词、例句、熟练度和回忆记录，是普通 JSON 文件。</p>
+  <p class="muted-text">导出当前儿童「{{.ActiveChild.Name}}」的生词本、分组、单词、例句、熟练度和回忆记录，是普通 JSON 文件。</p>
   <div class="settings-actions">
     <a class="btn btn-primary" href="/export" download>导出全部</a>
   </div>
@@ -85,6 +162,7 @@
 
 <section class="card settings-section">
   <h2 class="settings-title">导入数据</h2>
+  <p class="muted-text">导入的数据写入当前儿童「{{.ActiveChild.Name}}」。旧版本导出文件会导入当前选中的儿童。</p>
   <form method="post" action="/import" enctype="multipart/form-data" class="form-stack">
     {{template "csrf" .}}
     <label class="field">

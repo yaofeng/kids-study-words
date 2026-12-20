@@ -25,6 +25,7 @@ type ctxKey int
 const (
 	ctxUser ctxKey = iota
 	ctxSession
+	ctxChild
 )
 
 func currentUser(r *http.Request) store.User {
@@ -35,6 +36,11 @@ func currentUser(r *http.Request) store.User {
 func currentSession(r *http.Request) *store.Session {
 	s, _ := r.Context().Value(ctxSession).(*store.Session)
 	return s
+}
+
+func currentChild(r *http.Request) store.Child {
+	c, _ := r.Context().Value(ctxChild).(store.Child)
+	return c
 }
 
 func csrfFrom(r *http.Request) string {
@@ -123,7 +129,9 @@ func loggingMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// sessionMiddleware resolves the cookie session and enforces login.
+// sessionMiddleware resolves the cookie session and enforces login. When the
+// session carries a still-valid child owned by the user, that child is
+// attached to the request context for all child-scoped store calls.
 func (s *Server) sessionMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		now := s.now().UTC()
@@ -135,6 +143,18 @@ func (s *Server) sessionMiddleware(next http.Handler) http.Handler {
 				if uerr == nil {
 					ctx := context.WithValue(r.Context(), ctxUser, user)
 					ctx = context.WithValue(ctx, ctxSession, &sess)
+					if sess.ActiveChildID != 0 {
+						child, cerr := s.store.ChildByID(ctx, user.ID, sess.ActiveChildID)
+						if cerr == nil {
+							ctx = context.WithValue(ctx, ctxChild, child)
+							ctx = store.WithChild(ctx, user.ID, child.ID)
+						} else {
+							// The child was deleted: clear the stale session
+							// preference so the child gate asks again.
+							_ = s.store.SetSessionActiveChild(ctx, sess.TokenHash, user.ID, 0)
+							sess.ActiveChildID = 0
+						}
+					}
 					r = r.WithContext(ctx)
 				}
 			}
@@ -240,4 +260,41 @@ func clientIP(r *http.Request) string {
 		return r.RemoteAddr
 	}
 	return host
+}
+
+// childGateMiddleware requires a verified current child before any business
+// page or API, redirecting to the full-screen child selection page otherwise.
+func (s *Server) childGateMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if currentSession(r) == nil || currentChild(r).ID != 0 || publicPath(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		switch r.URL.Path {
+		case "/children/select", "/logout":
+			next.ServeHTTP(w, r)
+			return
+		}
+		if isHtmx(r) {
+			w.Header().Set("HX-Redirect", childSelectURL(r))
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "child_required", "message": "请先选择儿童。"})
+			return
+		}
+		http.Redirect(w, r, childSelectURL(r), http.StatusSeeOther)
+	})
+}
+
+// childSelectURL builds the selection page URL carrying the original target.
+func childSelectURL(r *http.Request) string {
+	next := r.URL.Path
+	if r.Method == http.MethodGet && r.URL.RawQuery != "" {
+		next += "?" + r.URL.RawQuery
+	}
+	return "/children/select?next=" + url.QueryEscape(safeNext(next))
 }

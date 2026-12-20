@@ -12,4 +12,6 @@ var (
 	ErrInvalidGroupName  = errors.New("group name must be 1-40 characters")
 	ErrSystemGroup       = errors.New("store: system group is read-only")
 	ErrReservedGroupName = errors.New("store: group name is reserved")
+	ErrInvalidChildName  = errors.New("child name must be 1-40 characters")
+	ErrLastChild         = errors.New("cannot delete the last child")
 )

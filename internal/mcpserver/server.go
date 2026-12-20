@@ -35,7 +35,7 @@ func newServer(cfg Config, userID int64) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{
 		Name: "study-words", Title: "少儿背单词", Version: cfg.Version,
 	}, &mcp.ServerOptions{
-		Instructions: "所有操作都作用于当前访问令牌对应的账号。除 query_recall_logs 的日期参数（YYYY-MM-DD，按服务器时区解释）外，所有时间字段均为 UTC（RFC3339）。需要学习分析时，请用 query_recall_logs 获取原始记录后自行计算。",
+		Instructions: "所有操作都作用于当前访问令牌对应账号的默认儿童（最早创建的儿童）。除 query_recall_logs 的日期参数（YYYY-MM-DD，按服务器时区解释）外，所有时间字段均为 UTC（RFC3339）。需要学习分析时，请用 query_recall_logs 获取原始记录后自行计算。",
 	})
 	registerRegistryTools(s, cfg.Tools, userID)
 	return s
@@ -91,10 +91,24 @@ func NewHandler(cfg Config) http.Handler {
 		return actual.(*mcp.Server)
 	}
 
-	h := mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{
+	stream := mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{
 		Stateless:                  true,
 		JSONResponse:               true,
 		DisableLocalhostProtection: true,
+	})
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		info := sdkauth.TokenInfoFromContext(r.Context())
+		if info != nil {
+			userID, err := strconv.ParseInt(info.UserID, 10, 64)
+			if err == nil {
+				// MCP tokens belong to the account; external MCP clients
+				// operate on its oldest child (the migrated 「默认儿童」).
+				if child, cerr := cfg.Store.DefaultChild(r.Context(), userID); cerr == nil {
+					r = r.WithContext(store.WithChild(r.Context(), userID, child.ID))
+				}
+			}
+		}
+		stream.ServeHTTP(w, r)
 	})
 	return sdkauth.RequireBearerToken(verifier, &sdkauth.RequireBearerTokenOptions{
 		AllowMissingExpiration: true,

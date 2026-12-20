@@ -1,0 +1,47 @@
+{{define "content"}}
+<header class="page-head">
+  <h1 class="page-title">从其他账号导入儿童</h1>
+  <p class="page-subtitle">目标账号：<strong>{{.TargetUsername}}</strong> · 来源账号：<strong>{{.SourceUsername}}</strong></p>
+</header>
+
+{{if .Error}}<p class="alert alert-error" role="alert">{{.Error}}</p>{{end}}
+
+<p class="muted-text">勾选要导入的儿童。同名儿童需要逐个选择「合并到已有儿童」或「新建并改名」。来源账号密码只用于刚才的验证，不会保存；AI 助理历史和 MCP 配置不会跨账号导入。</p>
+
+<form method="post" action="/settings/children/import/confirm" class="form-stack">
+  {{template "csrf" .}}
+  <input type="hidden" name="token" value="{{.Token}}">
+  {{range .Items}}
+  <section class="card child-import-item">
+    <label class="choice child-import-pick">
+      <input type="checkbox" name="source_{{.Preview.Child.ID}}" value="1"{{if .Checked}} checked{{end}}>
+      <span><strong>{{.Preview.Child.Name}}</strong> · {{.Preview.Notebooks}} 个生词本，{{.Preview.Words}} 个单词，{{.Preview.Groups}} 个分组，{{.Preview.Logs}} 条回忆记录，{{.Preview.Reports}} 份报告</span>
+    </label>
+    {{if .Conflict}}
+    <div class="child-import-conflict">
+      <p class="muted-text">当前账号已有同名儿童「{{.Preview.Child.Name}}」，请选择处理方式：</p>
+      <label class="choice">
+        <input type="radio" name="mode_{{.Preview.Child.ID}}" value="merge"{{if eq .Mode "merge"}} checked{{end}}>
+        <span>合并到已有儿童「{{.Preview.Child.Name}}」：同名生词本和单词按规则合并，目标已有同日期报告时保留目标报告</span>
+      </label>
+      <label class="choice">
+        <input type="radio" name="mode_{{.Preview.Child.ID}}" value="create"{{if eq .Mode "create"}} checked{{end}}>
+        <span>新建并改名</span>
+      </label>
+      <label class="field">
+        <span class="field-label">新建的儿童名称（1–40 个字符，当前账号内唯一）</span>
+        <input class="input" type="text" name="name_{{.Preview.Child.ID}}" value="{{.NewName}}" maxlength="40">
+      </label>
+    </div>
+    {{else}}
+    <p class="muted-text">将新建同名儿童「{{.Preview.Child.Name}}」。</p>
+    <input type="hidden" name="mode_{{.Preview.Child.ID}}" value="create">
+    {{end}}
+  </section>
+  {{end}}
+  <div class="settings-actions">
+    <button class="btn btn-primary" type="submit">确认导入</button>
+    <a class="btn" href="/settings">返回设置</a>
+  </div>
+</form>
+{{end}}

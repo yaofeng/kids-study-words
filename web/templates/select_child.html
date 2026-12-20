@@ -1,0 +1,21 @@
+{{define "content"}}
+<section class="select-child-page" data-child-select data-user-id="{{.User.ID}}" data-active-child-id="{{if .ActiveChild}}{{.ActiveChild.ID}}{{else}}0{{end}}">
+  <div class="auth-hero">{{template "owl" .}}</div>
+  <h1 class="page-title">选择儿童</h1>
+  <p class="muted-text">当前账号：{{.User.Username}}。请选择现在要学习的儿童。</p>
+  {{if .Error}}<p class="alert alert-error" role="alert">{{.Error}}</p>{{end}}
+  <form method="post" action="/children/select" class="child-select-form" data-child-select-form>
+    {{template "csrf" .}}
+    <input type="hidden" name="next" value="{{.Next}}">
+    <div class="child-grid" role="radiogroup" aria-label="儿童">
+      {{range .Children}}
+      <label class="child-card child-option">
+        <input type="radio" name="child_id" value="{{.ID}}"{{if eq .ID $.SelectedChildID}} checked{{end}} required>
+        <span class="child-card-name">{{.Name}}</span>
+      </label>
+      {{end}}
+    </div>
+    <button class="btn btn-primary btn-block" type="submit">进入学习</button>
+  </form>
+</section>
+{{end}}

@@ -526,6 +526,7 @@ func (s *Server) handleReportRunStart(w http.ResponseWriter, r *http.Request) {
 
 	result, err := s.reportAgent.Start(r.Context(), report.StartParams{
 		UserID:  currentUser(r).ID,
+		ChildID: currentChild(r).ID,
 		Date:    dateStr,
 		Trigger: report.TriggerManual,
 		Force:   force,
