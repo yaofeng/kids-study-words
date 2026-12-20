@@ -270,7 +270,7 @@ func (t *Toolbox) WriteReport(ctx context.Context, in WriteReportSubmission) (Wr
 		})
 	}
 
-	saved, err := t.store.WriteAgentReport(ctx, store.AgentReportParams{
+	saved, err := t.store.WriteAgentReport(t.scopedCtx(ctx), store.AgentReportParams{
 		RunID:          run.RunID,
 		IdempotencyKey: run.IdempotencyKey,
 		ReportDate:     run.ReportDate,

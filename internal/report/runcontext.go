@@ -14,6 +14,7 @@ type RunContext struct {
 	RunID          string
 	IdempotencyKey string
 	UserID         int64
+	ChildID        int64
 	ReportDate     string
 	CutoffAt       time.Time
 	Trigger        Trigger

@@ -312,3 +312,36 @@ func TestSchedulerStartErrorsAreLoggedNotFatal(t *testing.T) {
 		t.Fatalf("calls=%d, want 1", starter.callCount())
 	}
 }
+
+func TestSchedulerRunsEachChildIndependently(t *testing.T) {
+	st := newGenStore(t)
+	loc := time.FixedZone("CST", 8*3600)
+	u := newSchedulerUser(t, st)
+	ctx := context.Background()
+	children, err := st.ListChildren(ctx, u.ID)
+	if err != nil || len(children) != 1 {
+		t.Fatalf("children=%+v err=%v", children, err)
+	}
+	childA := children[0]
+	childB, _, err := st.CreateChild(ctx, u.ID, "小明")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 11, 23, 5, 0, 0, loc)
+	// Child A already has a scheduled attempt today; child B does not.
+	seedScheduledAttempt(t, st, u.ID, loc, "2026-12-11", store.RunStatusFailed)
+
+	starter := &recordingStarter{}
+	sched := NewScheduler(st, starter, loc, true, func() time.Time { return now })
+	if err := sched.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if starter.callCount() != 1 {
+		t.Fatalf("calls=%d, want 1 (only child B)", starter.callCount())
+	}
+	got := starter.callAt(0)
+	if got.UserID != u.ID || got.ChildID != childB.ID || got.Trigger != TriggerScheduled {
+		t.Fatalf("start params=%+v, want child %d", got, childB.ID)
+	}
+	_ = childA
+}

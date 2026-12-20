@@ -12,7 +12,7 @@ import (
 
 // ListNotebooks returns the account's notebooks, default first.
 func (t *Toolbox) ListNotebooks(ctx context.Context) ([]NotebookInfo, error) {
-	nbs, err := t.store.ListNotebooks(ctx, t.scope.UserID)
+	nbs, err := t.store.ListNotebooks(t.scopedCtx(ctx), t.scope.UserID)
 	if err != nil {
 		return nil, fmt.Errorf("report: list notebooks: %w", err)
 	}
@@ -54,7 +54,7 @@ func (t *Toolbox) ListWords(ctx context.Context, notebookID, groupID int64, sort
 		if g.NotebookID != nb.ID {
 			return ListWordsPage{}, ErrGroupNotebookMismatch
 		}
-		ids, err := t.store.GroupWordIDs(ctx, t.scope.UserID, g.ID)
+		ids, err := t.store.GroupWordIDs(t.scopedCtx(ctx), t.scope.UserID, g.ID)
 		if errors.Is(err, store.ErrNotFound) {
 			return ListWordsPage{}, ErrGroupNotFound
 		}
@@ -64,7 +64,7 @@ func (t *Toolbox) ListWords(ctx context.Context, notebookID, groupID int64, sort
 		words = filterWordsByGroup(words, ids)
 	}
 
-	memberships, err := t.store.GroupMemberships(ctx, nb.ID)
+	memberships, err := t.store.GroupMemberships(t.scopedCtx(ctx), nb.ID)
 	if err != nil {
 		slog.Warn("report: list words group memberships", "notebook_id", nb.ID, "err", err)
 		memberships = nil
@@ -94,7 +94,7 @@ func (t *Toolbox) ListGroups(ctx context.Context, notebookID int64) ([]GroupInfo
 	if err != nil {
 		return nil, err
 	}
-	groups, err := t.store.ListWordGroups(ctx, nb.ID)
+	groups, err := t.store.ListWordGroups(t.scopedCtx(ctx), nb.ID)
 	if err != nil {
 		return nil, fmt.Errorf("report: list word groups: %w", err)
 	}
@@ -111,7 +111,7 @@ func (t *Toolbox) GetGroup(ctx context.Context, groupID int64, limit, offset int
 	if err != nil {
 		return GroupPage{}, err
 	}
-	ids, err := t.store.GroupWordIDs(ctx, t.scope.UserID, g.ID)
+	ids, err := t.store.GroupWordIDs(t.scopedCtx(ctx), t.scope.UserID, g.ID)
 	if errors.Is(err, store.ErrNotFound) {
 		return GroupPage{}, ErrGroupNotFound
 	}
@@ -124,7 +124,7 @@ func (t *Toolbox) GetGroup(ctx context.Context, groupID int64, limit, offset int
 	}
 	filtered := filterWordsByGroup(words, ids)
 
-	memberships, err := t.store.GroupMemberships(ctx, g.NotebookID)
+	memberships, err := t.store.GroupMemberships(t.scopedCtx(ctx), g.NotebookID)
 	if err != nil {
 		slog.Warn("report: get group memberships", "notebook_id", g.NotebookID, "err", err)
 		memberships = nil
@@ -152,7 +152,7 @@ func (t *Toolbox) GetGroup(ctx context.Context, groupID int64, limit, offset int
 // ownedNotebook resolves a notebook that belongs to Scope.UserID, mapping a
 // missing or foreign notebook to the short contract error.
 func (t *Toolbox) ownedNotebook(ctx context.Context, notebookID int64) (store.Notebook, error) {
-	nb, err := t.store.NotebookByID(ctx, t.scope.UserID, notebookID)
+	nb, err := t.store.NotebookByID(t.scopedCtx(ctx), t.scope.UserID, notebookID)
 	if errors.Is(err, store.ErrNotFound) {
 		return store.Notebook{}, ErrNotebookNotFound
 	}
@@ -165,7 +165,7 @@ func (t *Toolbox) ownedNotebook(ctx context.Context, notebookID int64) (store.No
 // ownedGroup resolves a group that belongs to Scope.UserID, mapping a missing
 // or foreign group to the short contract error.
 func (t *Toolbox) ownedGroup(ctx context.Context, groupID int64) (store.WordGroup, error) {
-	g, err := t.store.WordGroupByID(ctx, t.scope.UserID, groupID)
+	g, err := t.store.WordGroupByID(t.scopedCtx(ctx), t.scope.UserID, groupID)
 	if errors.Is(err, store.ErrNotFound) {
 		return store.WordGroup{}, ErrGroupNotFound
 	}
@@ -180,13 +180,13 @@ func (t *Toolbox) ownedGroup(ctx context.Context, groupID int64) (store.WordGrou
 // ordering for every whitelisted key.
 func (t *Toolbox) notebookWords(ctx context.Context, notebookID int64, sortKey string) ([]store.Word, error) {
 	if t.scope.Cutoff == nil {
-		words, err := t.store.ListWords(ctx, notebookID, sortKey)
+		words, err := t.store.ListWords(t.scopedCtx(ctx), notebookID, sortKey)
 		if err != nil {
 			return nil, fmt.Errorf("report: list words: %w", err)
 		}
 		return words, nil
 	}
-	words, err := t.store.ListWordsAtCutoff(ctx, notebookID, *t.scope.Cutoff)
+	words, err := t.store.ListWordsAtCutoff(t.scopedCtx(ctx), notebookID, *t.scope.Cutoff)
 	if err != nil {
 		return nil, fmt.Errorf("report: list words at cutoff: %w", err)
 	}

@@ -40,6 +40,7 @@ var errCoordinatorBusy = errors.New("report: this report is already being genera
 // StartParams is one request to start (or reuse) a report run.
 type StartParams struct {
 	UserID  int64
+	ChildID int64
 	Date    string // "2006-01-02"
 	Trigger Trigger
 	Force   bool      // manual "regenerate": recompute even without new answers
@@ -73,8 +74,9 @@ type CoordinatorOptions struct {
 // coordinatorRun is the live registration of one run. It is the source of
 // truth for Cancel: an entry exists only while the run is not terminal.
 type coordinatorRun struct {
-	userID int64
-	cancel context.CancelFunc
+	userID  int64
+	childID int64
+	cancel  context.CancelFunc
 }
 
 // Coordinator owns the lifecycle of report runs: date/cutoff resolution,
@@ -154,6 +156,16 @@ func (c *Coordinator) Start(ctx context.Context, p StartParams) (StartResult, er
 	// away, or a request context that is already canceled, must not abort the
 	// setup or the run itself. Only Cancel stops a registered run.
 	workCtx := context.WithoutCancel(ctx)
+	childID := p.ChildID
+	if childID == 0 {
+		child, err := c.store.DefaultChild(workCtx, p.UserID)
+		if err != nil {
+			return StartResult{}, err
+		}
+		childID = child.ID
+	}
+	p.ChildID = childID
+	workCtx = store.WithChild(workCtx, p.UserID, childID)
 
 	existing, err := c.store.ReportByUserDate(workCtx, p.UserID, dateStr)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -192,6 +204,7 @@ func (c *Coordinator) Start(ctx context.Context, p StartParams) (StartResult, er
 	if err != nil {
 		return StartResult{}, err
 	}
+	rc.ChildID = childID
 	if _, err := c.store.CreateReportRun(workCtx, store.CreateReportRunParams{
 		RunID:          rc.RunID,
 		UserID:         rc.UserID,
@@ -220,7 +233,7 @@ func (c *Coordinator) Start(ctx context.Context, p StartParams) (StartResult, er
 		Trigger:    string(rc.Trigger),
 	})
 	if err != nil || !claimed {
-		c.abortRun(rc.RunID, "claim_failed", now)
+		c.abortRun(rc, "claim_failed", now)
 		if err != nil {
 			return StartResult{}, err
 		}
@@ -229,6 +242,7 @@ func (c *Coordinator) Start(ctx context.Context, p StartParams) (StartResult, er
 
 	tb := NewToolbox(c.store, Scope{
 		UserID:     rc.UserID,
+		ChildID:    rc.ChildID,
 		ReportDate: rc.ReportDate,
 		Cutoff:     &rc.CutoffAt,
 		Loc:        c.loc,
@@ -274,7 +288,7 @@ func (c *Coordinator) Start(ctx context.Context, p StartParams) (StartResult, er
 
 	runCtx, cancel := context.WithTimeout(workCtx, c.timeout)
 	c.mu.Lock()
-	c.runs[rc.RunID] = &coordinatorRun{userID: rc.UserID, cancel: cancel}
+	c.runs[rc.RunID] = &coordinatorRun{userID: rc.UserID, childID: rc.ChildID, cancel: cancel}
 	c.mu.Unlock()
 
 	go c.execute(runCtx, rc, tb, savedResult)
@@ -309,6 +323,12 @@ func (c *Coordinator) startInsufficient(ctx context.Context, p StartParams, date
 	if err != nil {
 		return StartResult{}, err
 	}
+	rc.ChildID = p.ChildID
+	if rc.ChildID == 0 {
+		if sc, ok := store.ChildFromContext(ctx); ok && sc.UserID == p.UserID {
+			rc.ChildID = sc.ChildID
+		}
+	}
 	if _, err := c.store.CreateReportRun(ctx, store.CreateReportRunParams{
 		RunID:          rc.RunID,
 		UserID:         rc.UserID,
@@ -331,7 +351,7 @@ func (c *Coordinator) startInsufficient(ctx context.Context, p StartParams, date
 		return StartResult{}, err
 	}
 
-	fctx, cancel := context.WithTimeout(context.Background(), finalizeTimeout)
+	fctx, cancel := context.WithTimeout(store.WithChild(context.Background(), rc.UserID, rc.ChildID), finalizeTimeout)
 	defer cancel()
 	finishedAt := c.now().UTC()
 	if err := c.store.FinishReportRun(fctx, store.FinishReportRunParams{
@@ -385,16 +405,16 @@ func (c *Coordinator) reuseActiveRun(ctx context.Context, p StartParams, dateStr
 }
 
 // abortRun records a run that never reached the agent loop as failed.
-func (c *Coordinator) abortRun(runID, errorCode string, now time.Time) {
-	ctx, cancel := context.WithTimeout(context.Background(), finalizeTimeout)
+func (c *Coordinator) abortRun(rc RunContext, errorCode string, now time.Time) {
+	ctx, cancel := context.WithTimeout(store.WithChild(context.Background(), rc.UserID, rc.ChildID), finalizeTimeout)
 	defer cancel()
 	if err := c.store.FinishReportRun(ctx, store.FinishReportRunParams{
-		RunID:      runID,
+		RunID:      rc.RunID,
 		Status:     store.RunStatusFailed,
 		ErrorCode:  errorCode,
 		FinishedAt: now.UTC(),
 	}); err != nil {
-		slog.Error("report coordinator: abort run", "run_id", runID, "err", err)
+		slog.Error("report coordinator: abort run", "run_id", rc.RunID, "err", err)
 	}
 }
 
@@ -459,7 +479,7 @@ func staleRunOutcome() (status, errorCode, failureStatus, eventCode, message str
 // transaction uses to reject a stale result. A read failure is logged and
 // treated as not stale, so the run keeps its generic failure state.
 func (c *Coordinator) supersededByNewerReport(rc RunContext) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), finalizeTimeout)
+	ctx, cancel := context.WithTimeout(store.WithChild(context.Background(), rc.UserID, rc.ChildID), finalizeTimeout)
 	defer cancel()
 	existing, err := c.store.ReportByUserDate(ctx, rc.UserID, rc.ReportDate)
 	if err != nil {
@@ -520,7 +540,7 @@ func (c *Coordinator) finish(rc RunContext, saved *WriteReportResult, runErr err
 		traceJSON = nil
 	}
 
-	fctx, cancel := context.WithTimeout(context.Background(), finalizeTimeout)
+	fctx, cancel := context.WithTimeout(store.WithChild(context.Background(), rc.UserID, rc.ChildID), finalizeTimeout)
 	defer cancel()
 	finishedAt := c.now().UTC()
 	finishParams := store.FinishReportRunParams{
@@ -637,10 +657,11 @@ func (c *Coordinator) Subscribe(ctx context.Context, userID int64, runID string,
 // Cancel stops a registered run. Unknown, foreign or terminal runs return
 // ErrRunNotRunning. Cancellation only stops the run's own context; finalization
 // still records the terminal state.
-func (c *Coordinator) Cancel(_ context.Context, userID int64, runID string) error {
+func (c *Coordinator) Cancel(ctx context.Context, userID int64, runID string) error {
+	ctxChild, hasChild := store.ChildFromContext(ctx)
 	c.mu.Lock()
 	entry, ok := c.runs[runID]
-	if !ok || entry.userID != userID {
+	if !ok || entry.userID != userID || (hasChild && ctxChild.UserID == userID && entry.childID != ctxChild.ChildID) {
 		c.mu.Unlock()
 		return store.ErrRunNotRunning
 	}
