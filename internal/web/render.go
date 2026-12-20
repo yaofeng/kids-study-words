@@ -164,16 +164,31 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	s.renderError(w, r, http.StatusInternalServerError, "哎呀，出了点问题，请稍后再试。")
 }
 
-// renderError shows the friendly error page.
+// renderError shows the friendly error page. For a signed-in user with a
+// chosen child it keeps the global navigation and child bar so the user can
+// switch children or navigate away without losing the page chrome.
 func (s *Server) renderError(w http.ResponseWriter, r *http.Request, status int, msg string) {
 	data := Base{
-		Title:        http.StatusText(status),
-		CSRF:         csrfFrom(r),
-		Error:        msg,
-		Version:      s.version,
-		AssetVersion: s.assetVersion,
+		Title:         http.StatusText(status),
+		CSRF:          csrfFrom(r),
+		Error:         msg,
+		Version:       s.version,
+		AssetVersion:  s.assetVersion,
+		CurrentPath:   r.URL.RequestURI(),
+		ChatAIEnabled: s.chatAIEnabled(),
 	}
 	data.User = currentUser(r)
+	if data.User.ID != 0 {
+		if child := currentChild(r); child.ID != 0 {
+			copied := child
+			data.ActiveChild = &copied
+			if children, err := s.store.ListChildren(r.Context(), data.User.ID); err == nil {
+				data.Children = children
+			}
+		} else {
+			data.HideNav = true
+		}
+	}
 	if err := s.renderer.page(w, status, "error", data); err != nil {
 		slog.Error("render error page", "err", err)
 		http.Error(w, msg, status)

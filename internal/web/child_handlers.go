@@ -3,7 +3,9 @@ package web
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
+	"time"
 
 	"github.com/yaofeng/kids-study-words/internal/auth"
 	"github.com/yaofeng/kids-study-words/internal/store"
@@ -126,7 +128,71 @@ func (s *Server) handleSwitchChild(w http.ResponseWriter, r *http.Request) {
 	if next := strings.TrimSpace(r.PostForm.Get("next")); next != "" {
 		redirect = safeNext(next)
 	}
+	redirect = s.childSwitchFallback(r, userID, childID, redirect)
 	http.Redirect(w, r, redirect, http.StatusSeeOther)
+}
+
+// childSwitchFallback sends a switch away from a child-specific detail page
+// (notebook detail/subpages or a report date) to its module list when the
+// newly selected child has no matching resource, instead of leaving the user
+// on a 404.
+func (s *Server) childSwitchFallback(r *http.Request, userID, childID int64, target string) string {
+	target = safeNext(target)
+	u, err := url.Parse(target)
+	if err != nil {
+		return "/lookup"
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	childCtx := store.WithChild(r.Context(), userID, childID)
+	switch {
+	case len(parts) >= 2 && parts[0] == "notebooks":
+		nbID, ok := parseID(parts[1])
+		if !ok {
+			return "/notebooks"
+		}
+		nb, err := s.store.NotebookByID(childCtx, userID, nbID)
+		if errors.Is(err, store.ErrNotFound) {
+			return "/notebooks"
+		}
+		if err != nil {
+			return target
+		}
+		if len(parts) >= 4 && parts[2] == "groups" {
+			groupID, ok := parseID(parts[3])
+			if !ok {
+				return "/notebooks"
+			}
+			g, err := s.store.WordGroupByID(childCtx, userID, groupID)
+			if errors.Is(err, store.ErrNotFound) || (err == nil && g.NotebookID != nb.ID) {
+				return "/notebooks"
+			}
+		}
+		if len(parts) >= 4 && parts[2] == "words" {
+			wordID, ok := parseID(parts[3])
+			if !ok {
+				return "/notebooks"
+			}
+			if _, err := s.store.WordByID(childCtx, nb.ID, wordID); errors.Is(err, store.ErrNotFound) {
+				return "/notebooks"
+			}
+		}
+	case len(parts) == 2 && parts[0] == "reports":
+		date := parts[1]
+		if date == "today" {
+			return target
+		}
+		parsed, err := time.ParseInLocation("2006-01-02", date, s.loc)
+		if err != nil || parsed.Format("2006-01-02") != date {
+			return "/reports"
+		}
+		if date == s.now().In(s.loc).Format("2006-01-02") {
+			return target
+		}
+		if _, err := s.store.ReportByUserDate(childCtx, userID, date); errors.Is(err, store.ErrNotFound) {
+			return "/reports"
+		}
+	}
+	return target
 }
 
 func (s *Server) handleCreateChild(w http.ResponseWriter, r *http.Request) {

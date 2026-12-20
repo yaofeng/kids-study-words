@@ -561,3 +561,222 @@ func TestCrossAccountChildImportRateLimit(t *testing.T) {
 		t.Fatalf("rate limit code=%d body=%s", last.Code, last.Body)
 	}
 }
+
+func TestOverwriteImportKeepsOtherChildDefaultNotebook(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	ctx := context.Background()
+	children, _ := tc.store.ListChildren(ctx, tc.user.ID)
+	childA := children[0]
+	childB, nbB, err := tc.store.CreateChild(ctx, tc.user.ID, "小明")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sw := tc.postForm("/children/switch", url.Values{"child_id": {itoa(childB.ID)}, "next": {"/settings"}}); sw.Code != http.StatusSeeOther {
+		t.Fatalf("switch to child B code=%d", sw.Code)
+	}
+	rec := tc.postImport(t, sampleExport(t, "全新"), "overwrite", "yes")
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/settings" {
+		t.Fatalf("overwrite import code=%d location=%q body=%s", rec.Code, rec.Header().Get("Location"), rec.Body)
+	}
+	if body := tc.get("/settings").Body.String(); !strings.Contains(body, "已覆盖原有数据") {
+		t.Fatalf("overwrite flash missing: %s", body)
+	}
+
+	nbsA, err := tc.store.ListNotebooks(store.WithChild(ctx, tc.user.ID, childA.ID), tc.user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultsA := 0
+	for _, nb := range nbsA {
+		if nb.IsDefault {
+			defaultsA++
+			if nb.ID != tc.notebook.ID {
+				t.Fatalf("child A default changed to %+v", nb)
+			}
+		}
+	}
+	if len(nbsA) != 1 || defaultsA != 1 {
+		t.Fatalf("child A notebooks=%+v defaults=%d", nbsA, defaultsA)
+	}
+	defA, err := tc.store.DefaultNotebook(store.WithChild(ctx, tc.user.ID, childA.ID), tc.user.ID)
+	if err != nil || defA.ID != tc.notebook.ID {
+		t.Fatalf("child A DefaultNotebook=%+v err=%v", defA, err)
+	}
+
+	nbsB, err := tc.store.ListNotebooks(store.WithChild(ctx, tc.user.ID, childB.ID), tc.user.ID)
+	if err != nil || len(nbsB) != 1 || nbsB[0].Name != "全新" || !nbsB[0].IsDefault {
+		t.Fatalf("child B notebooks=%+v err=%v", nbsB, err)
+	}
+	defB, err := tc.store.DefaultNotebook(store.WithChild(ctx, tc.user.ID, childB.ID), tc.user.ID)
+	if err != nil || defB.Name != "全新" || !defB.IsDefault {
+		t.Fatalf("child B DefaultNotebook=%+v err=%v", defB, err)
+	}
+	_ = nbB
+}
+
+func TestSwitchFromDetailPagesFallsBackToList(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	ctx := context.Background()
+	children, _ := tc.store.ListChildren(ctx, tc.user.ID)
+	childA := children[0]
+	apple, err := tc.store.AddWord(ctx, tc.notebook.ID, store.Word{Word: "apple", Translation: "苹果"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	group, err := tc.store.CreateWordGroup(ctx, tc.notebook.ID, "水果")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedWebReport(t, tc.store, ctx, tc.user.ID, tc.notebook.ID, apple.ID, "2020-01-02", 80)
+
+	childB, nbB, err := tc.store.CreateChild(ctx, tc.user.ID, "小明")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctxB := store.WithChild(ctx, tc.user.ID, childB.ID)
+	banana, err := tc.store.AddWord(ctxB, nbB.ID, store.Word{Word: "banana", Translation: "香蕉"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedWebReport(t, tc.store, ctxB, tc.user.ID, nbB.ID, banana.ID, "2020-01-03", 90)
+
+	switchTo := func(childID int64, next string) string {
+		t.Helper()
+		resp := tc.postForm("/children/switch", url.Values{"child_id": {itoa(childID)}, "next": {next}})
+		if resp.Code != http.StatusSeeOther {
+			t.Fatalf("switch %q to %d code=%d body=%s", next, childID, resp.Code, resp.Body)
+		}
+		return resp.Header().Get("Location")
+	}
+
+	// Notebook detail page shows the child bar carrying its current path.
+	detail := tc.get("/notebooks/" + itoa(tc.notebook.ID)).Body.String()
+	if !strings.Contains(detail, `class="child-bar"`) ||
+		!strings.Contains(detail, `name="next" value="/notebooks/`+itoa(tc.notebook.ID)+`"`) {
+		t.Fatalf("notebook detail missing child bar/current path: %s", detail)
+	}
+	if got := switchTo(childB.ID, "/notebooks/"+itoa(tc.notebook.ID)); got != "/notebooks" {
+		t.Fatalf("switch from notebook detail -> %q, want /notebooks", got)
+	}
+	if page := tc.get("/notebooks"); page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `class="child-bar-name">小明`) {
+		t.Fatalf("notebooks list after fallback code=%d", page.Code)
+	}
+	// A list page keeps its query string; a detail page with a query string
+	// still falls back to the clean list URL.
+	if got := switchTo(childA.ID, "/notebooks?sort=added"); got != "/notebooks?sort=added" {
+		t.Fatalf("switch on notebook list with query -> %q", got)
+	}
+	if got := switchTo(childB.ID, "/notebooks/"+itoa(tc.notebook.ID)+"?sort=added"); got != "/notebooks" {
+		t.Fatalf("switch from notebook detail query -> %q, want /notebooks", got)
+	}
+	if got := switchTo(childA.ID, "/notebooks"); got != "/notebooks" {
+		t.Fatalf("switch back -> %q, want /notebooks", got)
+	}
+
+	// Notebook subpages fall back to the notebook list too.
+	for _, sub := range []string{
+		"/notebooks/" + itoa(tc.notebook.ID) + "/groups/" + itoa(group.ID),
+		"/notebooks/" + itoa(tc.notebook.ID) + "/words/" + itoa(apple.ID) + "/edit",
+	} {
+		if got := switchTo(childB.ID, sub); got != "/notebooks" {
+			t.Fatalf("switch from %s -> %q, want /notebooks", sub, got)
+		}
+		if got := switchTo(childA.ID, "/notebooks"); got != "/notebooks" {
+			t.Fatalf("switch back -> %q", got)
+		}
+	}
+
+	// Report detail without a matching report on the target child falls back
+	// to the reports list.
+	if resp := tc.get("/reports/2020-01-02"); resp.Code != http.StatusOK {
+		t.Fatalf("child A report page code=%d", resp.Code)
+	}
+	if got := switchTo(childB.ID, "/reports/2020-01-02"); got != "/reports" {
+		t.Fatalf("switch from missing report -> %q, want /reports", got)
+	}
+	if page := tc.get("/reports"); page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `class="child-bar-name">小明`) {
+		t.Fatalf("reports list after fallback code=%d", page.Code)
+	}
+	// A report that exists on the target child stays on the detail page.
+	if got := switchTo(childA.ID, "/reports"); got != "/reports" {
+		t.Fatalf("switch back -> %q", got)
+	}
+	if got := switchTo(childB.ID, "/reports/2020-01-03"); got != "/reports/2020-01-03" {
+		t.Fatalf("switch to existing report -> %q, want /reports/2020-01-03", got)
+	}
+	if resp := tc.get("/reports/2020-01-03"); resp.Code != http.StatusOK {
+		t.Fatalf("child B report page code=%d", resp.Code)
+	}
+	// "today" is a live page for every child and is not redirected.
+	if got := switchTo(childA.ID, "/reports/today"); got != "/reports/today" {
+		t.Fatalf("switch to /reports/today -> %q", got)
+	}
+	// Non-detail pages keep their target.
+	if got := switchTo(childB.ID, "/leave-me"); got != "/leave-me" {
+		t.Fatalf("switch to non-detail path -> %q", got)
+	}
+}
+
+func TestErrorPageKeepsNavAndChildBar(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	ctx := context.Background()
+	children, _ := tc.store.ListChildren(ctx, tc.user.ID)
+	childA := children[0]
+	childB, nbB, err := tc.store.CreateChild(ctx, tc.user.ID, "小明")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, path := range []string{
+		"/notebooks/99999",
+		"/notebooks/" + itoa(tc.notebook.ID), // child B's active view? still child A here; create cross case below
+	} {
+		resp := tc.get(path)
+		if strings.HasSuffix(path, "/"+itoa(tc.notebook.ID)) {
+			if resp.Code != http.StatusOK {
+				t.Fatalf("active child's notebook %s code=%d", path, resp.Code)
+			}
+			continue
+		}
+		if resp.Code != http.StatusNotFound {
+			t.Fatalf("%s code=%d", path, resp.Code)
+		}
+		body := resp.Body.String()
+		for _, want := range []string{
+			`class="app-nav"`, `class="child-bar"`,
+			`class="child-bar-name">` + store.DefaultChildName,
+			`action="/children/switch"`,
+			`data-active-child="` + itoa(childA.ID) + `"`,
+			"生词本不存在",
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s error page missing %q", path, want)
+			}
+		}
+	}
+
+	// A cross-child notebook and an unknown report date also keep the chrome.
+	if sw := tc.postForm("/children/switch", url.Values{"child_id": {itoa(childB.ID)}, "next": {"/settings"}}); sw.Code != http.StatusSeeOther {
+		t.Fatalf("switch code=%d", sw.Code)
+	}
+	for _, path := range []string{
+		"/notebooks/" + itoa(tc.notebook.ID),
+		"/reports/2020-01-02",
+		"/does-not-exist",
+	} {
+		resp := tc.get(path)
+		if resp.Code != http.StatusNotFound {
+			t.Fatalf("%s code=%d", path, resp.Code)
+		}
+		body := resp.Body.String()
+		for _, want := range []string{
+			`class="app-nav"`, `class="child-bar"`, `class="child-bar-name">小明`,
+			`data-active-child="` + itoa(childB.ID) + `"`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s error page missing %q", path, want)
+			}
+		}
+	}
+	_ = nbB
+}

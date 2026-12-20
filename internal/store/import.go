@@ -250,11 +250,12 @@ func (s *Store) Import(ctx context.Context, userID int64, f ExportFile, mode Imp
 				return stats, fmt.Errorf("pick default notebook: %w", err)
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE notebooks SET is_default = 0 WHERE user_id = ?`, userID); err != nil {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE notebooks SET is_default = 0 WHERE user_id = ? AND child_id = ?`, userID, childID); err != nil {
 			return stats, fmt.Errorf("clear default: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE notebooks SET is_default = 1 WHERE id = ? AND user_id = ?`, target, userID); err != nil {
+			`UPDATE notebooks SET is_default = 1 WHERE id = ? AND user_id = ? AND child_id = ?`, target, userID, childID); err != nil {
 			return stats, fmt.Errorf("set default: %w", err)
 		}
 	}
