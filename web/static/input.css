@@ -1796,7 +1796,7 @@
   }
 }
 
-/* Multi-child selection, navigation switcher and settings cards. */
+/* Multi-child selection and settings cards. */
 @layer components {
   .app-main-plain {
     padding: 2rem 1rem 3rem;
@@ -1811,58 +1811,6 @@
       padding: 2.5rem 1rem 3rem;
       padding-left: max(1rem, env(safe-area-inset-left));
     }
-  }
-
-  .child-bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: .5rem;
-    width: calc(100% - 2rem);
-    max-width: 56rem;
-    margin: .75rem auto 0;
-    padding: .5rem .9rem;
-    border-radius: 1.25rem;
-    font-size: .9rem;
-    background: var(--glass-fill);
-    border: 1px solid var(--glass-border);
-    box-shadow: var(--glass-shadow);
-  }
-
-  @media (min-width: 768px) {
-    .child-bar {
-      margin-left: 18rem;
-      margin-right: auto;
-      width: calc(100% - 19rem);
-    }
-  }
-
-  .child-bar-label {
-    color: #52657d;
-    font-weight: 700;
-  }
-
-  .child-bar-name {
-    font-weight: 800;
-    color: #1e2d42;
-    overflow-wrap: anywhere;
-  }
-
-  .child-bar-switch {
-    display: flex;
-    align-items: center;
-    gap: .5rem;
-    margin-left: auto;
-  }
-
-  .child-bar-select {
-    min-height: 44px;
-    border-radius: 1rem;
-    padding: .25rem .75rem;
-    font-weight: 700;
-    background: var(--glass-fill);
-    border: 1px solid var(--glass-border);
-    box-shadow: var(--glass-shadow);
   }
 
   .select-child-page {

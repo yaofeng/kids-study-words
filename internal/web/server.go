@@ -326,7 +326,6 @@ func (s *Server) baseData(w http.ResponseWriter, r *http.Request) (Base, error) 
 		Version:       s.version,
 		AssetVersion:  s.assetVersion,
 		ChatAIEnabled: s.chatAIEnabled(),
-		CurrentPath:   r.URL.RequestURI(),
 	}
 	if data.User.ID == 0 {
 		return data, nil

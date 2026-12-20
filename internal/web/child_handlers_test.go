@@ -168,30 +168,41 @@ func TestChildSwitchScopesPagesAndData(t *testing.T) {
 	}
 	wB, _ := tc.store.AddWord(store.WithChild(ctx, tc.user.ID, childB.ID), nbB.ID, store.Word{Word: "banana", Translation: "香蕉"})
 
-	// Nav shows the current child and lists all children for quick switch.
+	// Business pages no longer render a global child bar or switch entry.
 	lookup := tc.get("/lookup").Body.String()
-	for _, want := range []string{
-		`class="child-bar"`, `class="child-bar-name">` + store.DefaultChildName,
-		`action="/children/switch"`, "小明",
-		`data-active-child="` + itoa(childA.ID) + `"`,
-	} {
-		if !strings.Contains(lookup, want) {
-			t.Errorf("lookup missing %q", want)
-		}
+	if strings.Contains(lookup, `class="child-bar"`) || strings.Contains(lookup, `action="/children/switch"`) ||
+		strings.Contains(lookup, "当前儿童") || strings.Contains(lookup, "切换儿童") {
+		t.Fatalf("lookup still exposes a child switch entry: %s", lookup)
+	}
+	if !strings.Contains(lookup, `data-active-child="`+itoa(childA.ID)+`"`) {
+		t.Fatalf("lookup missing active child data attribute")
 	}
 	// Child A's report page is visible before switching.
 	if resp := tc.get("/reports/2020-01-02"); resp.Code != http.StatusOK {
 		t.Fatalf("child A report code=%d", resp.Code)
 	}
 
-	// Switching from the nav refreshes data and scopes every lookup.
-	sw := tc.postForm("/children/switch", url.Values{"child_id": {itoa(childB.ID)}, "next": {"/notebooks"}})
-	if sw.Code != http.StatusSeeOther || sw.Header().Get("Location") != "/notebooks" {
+	// Settings is the only place exposing child switching.
+	settingsBefore := tc.get("/settings").Body.String()
+	for _, want := range []string{
+		`id="children"`, "当前儿童", `action="/children/switch"`, store.DefaultChildName, "小明",
+	} {
+		if !strings.Contains(settingsBefore, want) {
+			t.Errorf("settings missing %q", want)
+		}
+	}
+
+	// Switching from settings refreshes data and scopes every lookup.
+	sw := tc.postForm("/children/switch", url.Values{"child_id": {itoa(childB.ID)}, "next": {"/settings"}})
+	if sw.Code != http.StatusSeeOther || sw.Header().Get("Location") != "/settings" {
 		t.Fatalf("switch code=%d location=%q body=%s", sw.Code, sw.Header().Get("Location"), sw.Body)
 	}
 	notebooks := tc.get("/notebooks").Body.String()
-	if !strings.Contains(notebooks, `class="child-bar-name">小明`) || !strings.Contains(notebooks, "1 个单词") {
+	if !strings.Contains(notebooks, `data-active-child="`+itoa(childB.ID)+`"`) || !strings.Contains(notebooks, "1 个单词") {
 		t.Fatalf("notebooks after switch unexpected: %s", notebooks)
+	}
+	if strings.Contains(notebooks, `class="child-bar"`) || strings.Contains(notebooks, `action="/children/switch"`) {
+		t.Fatalf("notebooks page still exposes a child switch entry: %s", notebooks)
 	}
 	// Child A's notebook and report are not reachable from child B.
 	if resp := tc.get("/notebooks/" + itoa(tc.notebook.ID)); resp.Code != http.StatusNotFound {
@@ -230,7 +241,8 @@ func TestChildSwitchScopesPagesAndData(t *testing.T) {
 	if !strings.Contains(settings, `class="child-card is-active"`) || !strings.Contains(settings, `data-active-child="`+itoa(childA.ID)+`"`) {
 		t.Fatalf("settings did not mark active child: %s", settings)
 	}
-	if !strings.Contains(settings, "从其他账号导入儿童") || !strings.Contains(settings, "新增儿童") {
+	if !strings.Contains(settings, `action="/children/switch"`) ||
+		!strings.Contains(settings, "从其他账号导入儿童") || !strings.Contains(settings, "新增儿童") {
 		t.Fatal("settings missing child management sections")
 	}
 }
@@ -649,17 +661,20 @@ func TestSwitchFromDetailPagesFallsBackToList(t *testing.T) {
 		return resp.Header().Get("Location")
 	}
 
-	// Notebook detail page shows the child bar carrying its current path.
+	// Notebook detail no longer shows a child switch entry; the switch route
+	// itself still falls back to the list when the target child lacks it.
 	detail := tc.get("/notebooks/" + itoa(tc.notebook.ID)).Body.String()
-	if !strings.Contains(detail, `class="child-bar"`) ||
-		!strings.Contains(detail, `name="next" value="/notebooks/`+itoa(tc.notebook.ID)+`"`) {
-		t.Fatalf("notebook detail missing child bar/current path: %s", detail)
+	if strings.Contains(detail, `class="child-bar"`) || strings.Contains(detail, `action="/children/switch"`) {
+		t.Fatalf("notebook detail still exposes a child switch entry: %s", detail)
 	}
 	if got := switchTo(childB.ID, "/notebooks/"+itoa(tc.notebook.ID)); got != "/notebooks" {
 		t.Fatalf("switch from notebook detail -> %q, want /notebooks", got)
 	}
-	if page := tc.get("/notebooks"); page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `class="child-bar-name">小明`) {
-		t.Fatalf("notebooks list after fallback code=%d", page.Code)
+	if page := tc.get("/notebooks"); page.Code != http.StatusOK ||
+		!strings.Contains(page.Body.String(), `data-active-child="`+itoa(childB.ID)+`"`) ||
+		strings.Contains(page.Body.String(), `class="child-bar"`) ||
+		strings.Contains(page.Body.String(), `action="/children/switch"`) {
+		t.Fatalf("notebooks list after fallback code=%d body=%s", page.Code, page.Body)
 	}
 	// A list page keeps its query string; a detail page with a query string
 	// still falls back to the clean list URL.
@@ -694,8 +709,11 @@ func TestSwitchFromDetailPagesFallsBackToList(t *testing.T) {
 	if got := switchTo(childB.ID, "/reports/2020-01-02"); got != "/reports" {
 		t.Fatalf("switch from missing report -> %q, want /reports", got)
 	}
-	if page := tc.get("/reports"); page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `class="child-bar-name">小明`) {
-		t.Fatalf("reports list after fallback code=%d", page.Code)
+	if page := tc.get("/reports"); page.Code != http.StatusOK ||
+		!strings.Contains(page.Body.String(), `data-active-child="`+itoa(childB.ID)+`"`) ||
+		strings.Contains(page.Body.String(), `class="child-bar"`) ||
+		strings.Contains(page.Body.String(), `action="/children/switch"`) {
+		t.Fatalf("reports list after fallback code=%d body=%s", page.Code, page.Body)
 	}
 	// A report that exists on the target child stays on the detail page.
 	if got := switchTo(childA.ID, "/reports"); got != "/reports" {
@@ -717,7 +735,7 @@ func TestSwitchFromDetailPagesFallsBackToList(t *testing.T) {
 	}
 }
 
-func TestErrorPageKeepsNavAndChildBar(t *testing.T) {
+func TestErrorPageKeepsNavWithoutChildSwitch(t *testing.T) {
 	tc := newAuthedTestClient(t)
 	ctx := context.Background()
 	children, _ := tc.store.ListChildren(ctx, tc.user.ID)
@@ -727,35 +745,38 @@ func TestErrorPageKeepsNavAndChildBar(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, path := range []string{
-		"/notebooks/99999",
-		"/notebooks/" + itoa(tc.notebook.ID), // child B's active view? still child A here; create cross case below
-	} {
+	checkErrorPage := func(path string, child store.Child) {
+		t.Helper()
 		resp := tc.get(path)
-		if strings.HasSuffix(path, "/"+itoa(tc.notebook.ID)) {
-			if resp.Code != http.StatusOK {
-				t.Fatalf("active child's notebook %s code=%d", path, resp.Code)
-			}
-			continue
-		}
 		if resp.Code != http.StatusNotFound {
 			t.Fatalf("%s code=%d", path, resp.Code)
 		}
 		body := resp.Body.String()
+		_ = child
 		for _, want := range []string{
-			`class="app-nav"`, `class="child-bar"`,
-			`class="child-bar-name">` + store.DefaultChildName,
-			`action="/children/switch"`,
-			`data-active-child="` + itoa(childA.ID) + `"`,
-			"生词本不存在",
+			`class="app-nav"`, `data-user-id="` + itoa(tc.user.ID) + `"`,
 		} {
 			if !strings.Contains(body, want) {
 				t.Errorf("%s error page missing %q", path, want)
 			}
 		}
+		for _, forbidden := range []string{
+			`class="child-bar"`, `action="/children/switch"`, "当前儿童", "切换儿童",
+		} {
+			if strings.Contains(body, forbidden) {
+				t.Errorf("%s error page still exposes child switching %q", path, forbidden)
+			}
+		}
 	}
 
-	// A cross-child notebook and an unknown report date also keep the chrome.
+	checkErrorPage("/notebooks/99999", childA)
+	if resp := tc.get("/notebooks/" + itoa(tc.notebook.ID)); resp.Code != http.StatusOK ||
+		strings.Contains(resp.Body.String(), `action="/children/switch"`) {
+		t.Fatalf("active child notebook page unexpected code=%d", resp.Code)
+	}
+
+	// Cross-child notebook, missing report date and unknown route keep the
+	// global navigation but never the child bar.
 	if sw := tc.postForm("/children/switch", url.Values{"child_id": {itoa(childB.ID)}, "next": {"/settings"}}); sw.Code != http.StatusSeeOther {
 		t.Fatalf("switch code=%d", sw.Code)
 	}
@@ -764,19 +785,74 @@ func TestErrorPageKeepsNavAndChildBar(t *testing.T) {
 		"/reports/2020-01-02",
 		"/does-not-exist",
 	} {
+		checkErrorPage(path, childB)
+	}
+	_ = nbB
+}
+
+func TestOnlySettingsPageExposesChildSwitch(t *testing.T) {
+	tc := newAuthedTestClient(t)
+	ctx := context.Background()
+	w, err := tc.store.AddWord(ctx, tc.notebook.ID, store.Word{Word: "apple", Translation: "苹果"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedWebReport(t, tc.store, ctx, tc.user.ID, tc.notebook.ID, w.ID, "2020-01-02", 80)
+	childB, _, err := tc.store.CreateChild(ctx, tc.user.ID, "小明")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	businessPages := []string{
+		"/lookup",
+		"/notebooks",
+		"/notebooks/" + itoa(tc.notebook.ID),
+		"/reports",
+		"/reports/2020-01-02",
+		"/records?date=" + time.Now().UTC().Format("2006-01-02"),
+	}
+	for _, path := range businessPages {
 		resp := tc.get(path)
-		if resp.Code != http.StatusNotFound {
+		if resp.Code != http.StatusOK {
 			t.Fatalf("%s code=%d", path, resp.Code)
 		}
 		body := resp.Body.String()
-		for _, want := range []string{
-			`class="app-nav"`, `class="child-bar"`, `class="child-bar-name">小明`,
-			`data-active-child="` + itoa(childB.ID) + `"`,
+		for _, forbidden := range []string{
+			`class="child-bar"`, `action="/children/switch"`, "当前儿童", "切换儿童",
 		} {
-			if !strings.Contains(body, want) {
-				t.Errorf("%s error page missing %q", path, want)
+			if strings.Contains(body, forbidden) {
+				t.Errorf("%s still exposes child switching %q", path, forbidden)
 			}
 		}
 	}
-	_ = nbB
+
+	settings := tc.get("/settings")
+	if settings.Code != http.StatusOK {
+		t.Fatalf("settings code=%d", settings.Code)
+	}
+	body := settings.Body.String()
+	for _, want := range []string{
+		`id="children"`, "当前儿童", `action="/children/switch"`,
+		store.DefaultChildName, "小明", childB.Name,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("settings missing child switch entry %q", want)
+		}
+	}
+
+	// The full-screen selection flow is not a daily switch entry.
+	unselected := newUnselectedClient(t)
+	page := unselected.get("/children/select")
+	if page.Code != http.StatusOK {
+		t.Fatalf("select page code=%d", page.Code)
+	}
+	selectBody := page.Body.String()
+	if !strings.Contains(selectBody, `action="/children/select"`) || !strings.Contains(selectBody, "进入学习") {
+		t.Fatalf("select page missing selection form: %s", selectBody)
+	}
+	for _, forbidden := range []string{`class="child-bar"`, `action="/children/switch"`, "切换儿童"} {
+		if strings.Contains(selectBody, forbidden) {
+			t.Errorf("select page still exposes child switch entry %q", forbidden)
+		}
+	}
 }

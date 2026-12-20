@@ -26,7 +26,6 @@
     </g>
   </svg>
   {{if and .User.ID (not .HideNav)}}{{template "nav" .}}{{end}}
-  {{if and .User.ID (not .HideNav)}}{{template "child_bar" .}}{{end}}
   <main class="app-main{{if .HideNav}} app-main-plain{{end}} mx-auto w-full max-w-4xl">
     {{if .Flash}}<div class="alert alert-success" role="status">{{.Flash}}</div>{{end}}
     {{template "content" .}}

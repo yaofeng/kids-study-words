@@ -93,7 +93,7 @@
 
 **Tests:** 多儿童报告数据隔离、调度按儿童执行、report run 订阅跨儿童不可见、MCP 工具只作用默认儿童并拒绝其他儿童生词本。
 
-### Task 5: Web 儿童门禁、选择页、导航切换与设置管理
+### Task 5: Web 儿童门禁、选择页与设置页管理
 
 **Files:**
 - Modify: `internal/web/middleware.go`, `server.go`, `auth_handlers.go`, `render.go`, `settings_account.go`, `settings_handlers.go`
@@ -104,13 +104,13 @@
 
 **Interfaces:**
 - Routes: `GET/POST /children/select`, `POST /children/switch`, `POST /settings/children`, `POST /settings/children/{id}/rename`, `POST /settings/children/{id}/delete`
-- `Base.Children []store.Child`, `Base.ActiveChild *store.Child`, `Base.HideNav bool`, `Base.CurrentPath string`
+- `Base.Children []store.Child`, `Base.ActiveChild *store.Child`, `Base.HideNav bool`
 - 中间件：校验会话 `active_child_id` 属于当前账号并注入 `store.WithChild`；缺失时 GET 303 → `/children/select?next=...`，htmx → `HX-Redirect`，`/api/` → 409 JSON `{"status":"child_required"}`；放行 `/children/select`、`/logout`、`/mcp`、公开路径。
 - 浏览器：`localStorage["study-words.active-child."+userId]`；选择页脚本发现有效已存儿童自动提交，否则展示卡片；`app.js` 在 `body[data-user-id][data-active-child]` 上同步记录。
-- 设置页：当前儿童卡片列表（点击切换并刷新）、新增、重命名、删除（密码+确认，删当前儿童选择保留儿童）、跨账号导入入口。
-- 导航：全局 `.child-bar` 显示当前儿童并提供快速切换表单（不承载管理操作）。
+- 设置页：当前儿童卡片列表（点击切换并刷新）、新增、重命名、删除（密码+确认，删当前儿童选择保留儿童）、跨账号导入入口；设置页是唯一的日常儿童切换入口。
+- 全局导航、业务页面与错误页不显示儿童名称或切换入口；登录后的儿童选择页为强制初始化流程，保持不变。
 
-**Tests:** 新 `internal/web/child_handlers_test.go` 覆盖选择页（单儿童仍显示/预选）、门禁重定向/htmx/API、切换、创建/重命名/删除校验、跨儿童页面 404、设置页字段与导航同步；更新 `helpers_test.go` 在 setup 后为测试会话选中默认儿童。
+**Tests:** 新 `internal/web/child_handlers_test.go` 覆盖选择页（单儿童仍显示/预选）、门禁重定向/htmx/API、设置页切换、创建/重命名/删除校验、跨儿童页面 404、业务页面与错误页不出现切换入口；更新 `helpers_test.go` 在 setup 后为测试会话选中默认儿童。
 
 ### Task 6: 方案 A 跨账号儿童导入
 
