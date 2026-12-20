@@ -35,7 +35,7 @@ func newServer(cfg Config, userID int64) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{
 		Name: "study-words", Title: "少儿背单词", Version: cfg.Version,
 	}, &mcp.ServerOptions{
-		Instructions: "所有操作都作用于当前访问令牌对应账号的默认儿童（最早创建的儿童）。除 query_recall_logs 的日期参数（YYYY-MM-DD，按服务器时区解释）外，所有时间字段均为 UTC（RFC3339）。需要学习分析时，请用 query_recall_logs 获取原始记录后自行计算。",
+		Instructions: "所有操作都作用于当前访问令牌对应的账号，令牌可访问该账号下的全部儿童。可先调用 list_children 查看儿童的 id 与 name；儿童范围工具支持通过 child_id（稳定首选）或 child_name（便捷）指定目标儿童，两者同时传入时必须指向同一儿童。账号只有一个儿童时可省略儿童参数，多个儿童时必须指定，否则返回「需要指定儿童，请传入 child_id 或 child_name」。儿童不存在、已删除或不属于令牌账号时统一返回「儿童不存在或不可用」。除 query_recall_logs 的日期参数（YYYY-MM-DD，按服务器时区解释）外，所有时间字段均为 UTC（RFC3339）。需要学习分析时，请用 query_recall_logs 获取原始记录后自行计算。",
 	})
 	registerRegistryTools(s, cfg.Tools, userID)
 	return s
@@ -96,21 +96,7 @@ func NewHandler(cfg Config) http.Handler {
 		JSONResponse:               true,
 		DisableLocalhostProtection: true,
 	})
-	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		info := sdkauth.TokenInfoFromContext(r.Context())
-		if info != nil {
-			userID, err := strconv.ParseInt(info.UserID, 10, 64)
-			if err == nil {
-				// MCP tokens belong to the account; external MCP clients
-				// operate on its oldest child (the migrated 「默认儿童」).
-				if child, cerr := cfg.Store.DefaultChild(r.Context(), userID); cerr == nil {
-					r = r.WithContext(store.WithChild(r.Context(), userID, child.ID))
-				}
-			}
-		}
-		stream.ServeHTTP(w, r)
-	})
 	return sdkauth.RequireBearerToken(verifier, &sdkauth.RequireBearerTokenOptions{
 		AllowMissingExpiration: true,
-	})(h)
+	})(stream)
 }

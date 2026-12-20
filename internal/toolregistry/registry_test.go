@@ -22,10 +22,11 @@ func newRegistryStore(t *testing.T) *store.Store {
 	return st
 }
 
-func TestRegistryExposesAllFourteenTools(t *testing.T) {
+func TestRegistryExposesAllFifteenTools(t *testing.T) {
 	st := newRegistryStore(t)
 	set := New(Config{Store: st, Dict: &fakeDict{}, Location: time.UTC})
 	want := []string{
+		"list_children",
 		"list_notebooks", "create_notebook", "rename_notebook",
 		"list_words", "add_word", "remove_word",
 		"list_groups", "get_group", "create_group", "rename_group", "delete_group",
@@ -58,7 +59,7 @@ func TestRegistryExposesAllFourteenTools(t *testing.T) {
 func TestRegistryAccessAndLabels(t *testing.T) {
 	st := newRegistryStore(t)
 	set := New(Config{Store: st, Dict: &fakeDict{}, Location: time.UTC})
-	reads := []string{"list_notebooks", "list_words", "list_groups", "get_group", "query_recall_logs"}
+	reads := []string{"list_children", "list_notebooks", "list_words", "list_groups", "get_group", "query_recall_logs"}
 	writes := []string{"create_notebook", "rename_notebook", "add_word", "remove_word",
 		"create_group", "rename_group", "delete_group", "add_group_words", "remove_group_words"}
 	for _, name := range reads {
@@ -68,6 +69,7 @@ func TestRegistryAccessAndLabels(t *testing.T) {
 		}
 	}
 	labels := map[string][2]string{
+		"list_children":      {"正在查看儿童", "已查看儿童"},
 		"list_notebooks":     {"正在查看生词本", "已查看生词本"},
 		"list_words":         {"正在查看单词", "已查看单词"},
 		"list_groups":        {"正在查看分组", "已查看分组"},
@@ -108,7 +110,7 @@ func TestRegistryDecodeEmptyArgsAndSchemas(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode nil: %v", err)
 	}
-	if _, ok := in.(struct{}); !ok {
+	if _, ok := in.(ListNotebooksInput); !ok {
 		t.Fatalf("decoded type = %T", in)
 	}
 	add, _ := set.Get("add_word")

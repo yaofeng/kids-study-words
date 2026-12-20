@@ -15,6 +15,7 @@ import (
 
 // ListWordsInput is the input of list_words.
 type ListWordsInput struct {
+	ChildSelector
 	NotebookID int64  `json:"notebook_id" jsonschema:"生词本 ID"`
 	GroupID    int64  `json:"group_id,omitempty" jsonschema:"只列出该分组内的单词"`
 	Sort       string `json:"sort,omitempty" jsonschema:"排序方式：added（默认）、proficiency 或 reviewed"`
@@ -32,6 +33,7 @@ type ListWordsOutput struct {
 
 // AddWordInput is the input of add_word.
 type AddWordInput struct {
+	ChildSelector
 	NotebookID int64  `json:"notebook_id" jsonschema:"生词本 ID"`
 	Word       string `json:"word" jsonschema:"要加入的英文单词"`
 }
@@ -43,6 +45,7 @@ type AddWordOutput struct {
 
 // RemoveWordInput is the input of remove_word.
 type RemoveWordInput struct {
+	ChildSelector
 	NotebookID int64  `json:"notebook_id" jsonschema:"生词本 ID"`
 	Word       string `json:"word" jsonschema:"要移除的英文单词"`
 }

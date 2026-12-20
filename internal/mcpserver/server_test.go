@@ -122,7 +122,7 @@ func TestMCPExposesAllRegistryTools(t *testing.T) {
 	slices.Sort(names)
 	want := append([]string(nil), toolregistry.New(toolregistry.Config{Store: env.Store, Dict: env.Dict}).Names()...)
 	slices.Sort(want)
-	if !slices.Equal(names, want) || len(names) != 14 {
+	if !slices.Equal(names, want) || len(names) != 15 {
 		t.Fatalf("mcp tools=%v registry=%v", names, want)
 	}
 }

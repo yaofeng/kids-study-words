@@ -16,13 +16,20 @@ type ListNotebooksOutput struct {
 	Notebooks []report.NotebookInfo `json:"notebooks"`
 }
 
+// ListNotebooksInput is the input of list_notebooks.
+type ListNotebooksInput struct {
+	ChildSelector
+}
+
 // CreateNotebookInput is the input of create_notebook.
 type CreateNotebookInput struct {
+	ChildSelector
 	Name string `json:"name" jsonschema:"生词本名称，1-40 个字"`
 }
 
 // RenameNotebookInput is the input of rename_notebook.
 type RenameNotebookInput struct {
+	ChildSelector
 	NotebookID int64  `json:"notebook_id" jsonschema:"生词本 ID"`
 	Name       string `json:"name" jsonschema:"新的生词本名称，1-40 个字"`
 }
@@ -47,13 +54,13 @@ func validNotebookName(raw string) (string, error) {
 
 func notebookTools(cfg Config) []Tool {
 	return []Tool{
-		newTypedTool(typedSpec[struct{}, ListNotebooksOutput]{
+		newTypedTool(typedSpec[ListNotebooksInput, ListNotebooksOutput]{
 			Name:          "list_notebooks",
 			Description:   "列出当前账号的全部生词本，包含词数、默认标记和创建/更新时间。",
 			Access:        AccessRead,
 			ProgressLabel: "正在查看生词本",
 			ResultLabel:   "已查看生词本",
-			Run: func(ctx context.Context, userID int64, _ struct{}) (ListNotebooksOutput, error) {
+			Run: func(ctx context.Context, userID int64, _ ListNotebooksInput) (ListNotebooksOutput, error) {
 				nbs, err := report.NewToolbox(cfg.Store, report.Scope{UserID: userID, Loc: cfg.Location}).ListNotebooks(ctx)
 				if err != nil {
 					return ListNotebooksOutput{}, toolError("list_notebooks", err)
