@@ -626,3 +626,41 @@ document.querySelectorAll('[data-detail-menu]').forEach((menu) => {
 });
 document.addEventListener('click', closeOpenDetailMenus);
 document.addEventListener('keydown', handleDetailMenuKeydown);
+
+// Multi-child browser preference: store only the active child id per origin
+// and account. The server session remains authoritative and re-validates it.
+(function childSelection() {
+  function storageKey(userId) { return 'study-words.active-child.' + userId; }
+  function readStored(userId) {
+    try { return window.localStorage.getItem(storageKey(userId)) || ''; } catch (err) { return ''; }
+  }
+  function writeStored(userId, childId) {
+    try { window.localStorage.setItem(storageKey(userId), String(childId)); } catch (err) { /* storage disabled */ }
+  }
+
+  const body = document.body;
+  const userId = body ? (body.dataset.userId || '') : '';
+  const activeChild = body ? (body.dataset.activeChild || '') : '';
+  if (userId && activeChild) writeStored(userId, activeChild);
+
+  const picker = document.querySelector('[data-child-select]');
+  if (!picker) return;
+  const pickerUser = picker.dataset.userId || userId;
+  const serverActive = picker.dataset.activeChildId || '0';
+  const form = picker.querySelector('[data-child-select-form]');
+  if (!form || !pickerUser) return;
+  const radios = Array.from(form.querySelectorAll('input[name="child_id"]'));
+  form.addEventListener('submit', () => {
+    const checked = form.querySelector('input[name="child_id"]:checked');
+    if (checked) writeStored(pickerUser, checked.value);
+  });
+  if (serverActive === '0') {
+    const saved = readStored(pickerUser);
+    const match = radios.find((radio) => radio.value === saved);
+    if (match) {
+      match.checked = true;
+      if (typeof form.requestSubmit === 'function') form.requestSubmit();
+      else form.submit();
+    }
+  }
+})();

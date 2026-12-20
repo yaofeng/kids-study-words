@@ -26,6 +26,10 @@ type Base struct {
 	Active          string
 	Notebooks       []store.Notebook
 	DefaultNotebook *store.Notebook
+	Children        []store.Child
+	ActiveChild     *store.Child
+	CurrentPath     string
+	HideNav         bool
 	Flash           string
 	Error           string
 	Version         string

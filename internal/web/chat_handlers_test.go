@@ -189,12 +189,19 @@ func loginTestClient(t *testing.T, tc *testClient, username, password string) *t
 	if err != nil {
 		t.Fatal(err)
 	}
+	child, err := tc.store.DefaultChild(ctx, user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tc.store.SetSessionActiveChild(ctx, sess.TokenHash, user.ID, child.ID); err != nil {
+		t.Fatal(err)
+	}
 	nb, err := tc.store.DefaultNotebook(ctx, user.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return &testClient{
-		t: t, srv: tc.srv, store: tc.store, user: user, notebook: nb,
+		t: t, srv: tc.srv, store: tc.store, user: user, child: child, notebook: nb,
 		cookie: cookie, csrf: sess.CSRFToken,
 		jar: map[string]*http.Cookie{sessionCookieName: cookie},
 	}

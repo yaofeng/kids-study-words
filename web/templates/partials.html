@@ -67,6 +67,25 @@
 </nav>
 {{end}}
 
+{{define "child_bar"}}
+{{if .ActiveChild}}
+<div class="child-bar" role="region" aria-label="当前儿童">
+  <span class="child-bar-label">当前儿童</span>
+  <strong class="child-bar-name">{{.ActiveChild.Name}}</strong>
+  {{if gt (len .Children) 1}}
+  <form method="post" action="/children/switch" class="child-bar-switch">
+    {{template "csrf" .}}
+    <input type="hidden" name="next" value="{{.CurrentPath}}">
+    <select class="child-bar-select" name="child_id" aria-label="切换儿童">
+      {{range .Children}}<option value="{{.ID}}"{{if eq .ID $.ActiveChild.ID}} selected{{end}}>{{.Name}}</option>{{end}}
+    </select>
+    <button class="btn btn-small" type="submit">切换</button>
+  </form>
+  {{end}}
+</div>
+{{end}}
+{{end}}
+
 {{define "stars"}}<span class="stars" role="img" aria-label="{{StarLabel .}}">{{range Stars .}}<span class="star star-{{.Fill}}" aria-hidden="true"></span>{{end}}</span>{{end}}
 
 {{define "word_card"}}

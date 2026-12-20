@@ -52,6 +52,7 @@ type testClient struct {
 	srv      *Server
 	store    *store.Store
 	user     store.User
+	child    store.Child
 	notebook store.Notebook
 	cookie   *http.Cookie
 	csrf     string
@@ -98,6 +99,15 @@ func newAuthedTestClientWithOptions(t *testing.T, mutate func(*Options)) *testCl
 	if err != nil {
 		t.Fatal(err)
 	}
+	child, err := st.DefaultChild(ctx, user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Mirror the child selection step so existing page tests start inside a
+	// verified current child.
+	if err := st.SetSessionActiveChild(ctx, hashCookie(cookie.Value), user.ID, child.ID); err != nil {
+		t.Fatal(err)
+	}
 	nb, err := st.DefaultNotebook(ctx, user.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -107,6 +117,7 @@ func newAuthedTestClientWithOptions(t *testing.T, mutate func(*Options)) *testCl
 		srv:      srv,
 		store:    st,
 		user:     user,
+		child:    child,
 		notebook: nb,
 		cookie:   cookie,
 		csrf:     sess.CSRFToken,

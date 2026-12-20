@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/yaofeng/kids-study-words/internal/ai"
@@ -72,6 +73,10 @@ type Server struct {
 
 	// heartbeatInterval is the stream heartbeat period; tests may shorten it.
 	heartbeatInterval time.Duration
+
+	// importMu guards the short-lived cross-account child import authorizations.
+	importMu       sync.Mutex
+	importSessions map[string]childImportSession
 }
 
 // New builds a Server and its middleware chain.
@@ -113,6 +118,7 @@ func New(opts Options) (*Server, error) {
 		assetVersion:      staticVersion(staticFS),
 		heartbeatInterval: 15 * time.Second,
 		chat:              opts.Chat,
+		importSessions:    make(map[string]childImportSession),
 	}
 	s.renderer = newRenderer(tmplFS, s.templateFuncs())
 	if s.chat != nil {
@@ -136,6 +142,7 @@ func New(opts Options) (*Server, error) {
 	mux := s.routes(staticFS)
 	var h http.Handler = mux
 	h = s.csrfMiddleware(h)
+	h = s.childGateMiddleware(h)
 	h = s.sessionMiddleware(h)
 	h = s.setupGateMiddleware(h)
 	h = loggingMiddleware(h)
@@ -188,6 +195,10 @@ func (s *Server) routes(staticFS fs.FS) http.Handler {
 	mux.HandleFunc("GET /register", s.handleRegisterPage)
 	mux.HandleFunc("POST /register", s.handleRegisterPost)
 	mux.HandleFunc("POST /logout", s.handleLogout)
+
+	mux.HandleFunc("GET /children/select", s.handleSelectChildPage)
+	mux.HandleFunc("POST /children/select", s.handleSelectChildPost)
+	mux.HandleFunc("POST /children/switch", s.handleSwitchChild)
 
 	mux.HandleFunc("GET /notebooks", s.handleNotebooksPage)
 	mux.HandleFunc("POST /notebooks", s.handleCreateNotebook)
@@ -244,6 +255,11 @@ func (s *Server) routes(staticFS fs.FS) http.Handler {
 	mux.HandleFunc("POST /reports/{date}/runs/{run_id}/cancel", s.handleReportRunCancel)
 
 	mux.HandleFunc("GET /settings", s.handleSettingsPage)
+	mux.HandleFunc("POST /settings/children", s.handleCreateChild)
+	mux.HandleFunc("POST /settings/children/{id}/rename", s.handleRenameChild)
+	mux.HandleFunc("POST /settings/children/{id}/delete", s.handleDeleteChild)
+	mux.HandleFunc("POST /settings/children/import", s.handleChildImportPreview)
+	mux.HandleFunc("POST /settings/children/import/confirm", s.handleChildImportConfirm)
 	mux.HandleFunc("POST /settings/password", s.handleChangePassword)
 	mux.HandleFunc("POST /settings/mcp-token/generate", s.handleGenerateMCPToken)
 	mux.HandleFunc("POST /settings/mcp-token/revoke", s.handleRevokeMCPToken)
@@ -310,8 +326,20 @@ func (s *Server) baseData(w http.ResponseWriter, r *http.Request) (Base, error) 
 		Version:       s.version,
 		AssetVersion:  s.assetVersion,
 		ChatAIEnabled: s.chatAIEnabled(),
+		CurrentPath:   r.URL.RequestURI(),
 	}
 	if data.User.ID == 0 {
+		return data, nil
+	}
+	children, err := s.store.ListChildren(r.Context(), data.User.ID)
+	if err != nil {
+		return Base{}, err
+	}
+	data.Children = children
+	if child := currentChild(r); child.ID != 0 {
+		copied := child
+		data.ActiveChild = &copied
+	} else {
 		return data, nil
 	}
 	notebooks, err := s.store.ListNotebooks(r.Context(), data.User.ID)
