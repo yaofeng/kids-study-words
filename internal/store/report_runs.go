@@ -37,6 +37,7 @@ type ReportRun struct {
 	ID             int64
 	RunID          string
 	UserID         int64
+	ChildID        int64
 	ReportDate     string
 	Trigger        string
 	CutoffAt       time.Time
@@ -78,7 +79,7 @@ type FinishReportRunParams struct {
 	FinishedAt time.Time
 }
 
-const reportRunColumns = `id, run_id, user_id, report_date, trigger, cutoff_at,
+const reportRunColumns = `id, run_id, user_id, child_id, report_date, trigger, cutoff_at,
 	idempotency_key, status, model, started_at, finished_at, trace_json,
 	error_code, result_hash, report_id, revision`
 
@@ -90,7 +91,7 @@ func scanReportRun(row interface{ Scan(...any) error }) (ReportRun, error) {
 		trace           string
 		reportID        sql.NullInt64
 	)
-	if err := row.Scan(&r.ID, &r.RunID, &r.UserID, &r.ReportDate, &r.Trigger, &cutoff,
+	if err := row.Scan(&r.ID, &r.RunID, &r.UserID, &r.ChildID, &r.ReportDate, &r.Trigger, &cutoff,
 		&r.IdempotencyKey, &r.Status, &r.Model, &started, &finished, &trace,
 		&r.ErrorCode, &r.ResultHash, &reportID, &r.Revision); err != nil {
 		return ReportRun{}, mapNoRows(err)
@@ -122,6 +123,10 @@ func (s *Store) CreateReportRun(ctx context.Context, p CreateReportRunParams) (R
 	if p.StaleAfter <= 0 {
 		p.StaleAfter = defaultRunStaleAfter
 	}
+	childID, err := s.childFor(ctx, p.UserID)
+	if err != nil {
+		return ReportRun{}, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return ReportRun{}, fmt.Errorf("create report run: begin: %w", err)
@@ -132,8 +137,8 @@ func (s *Store) CreateReportRun(ctx context.Context, p CreateReportRunParams) (R
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE report_agent_runs
 		SET status = ?, error_code = 'interrupted', finished_at = ?
-		WHERE user_id = ? AND report_date = ? AND status = ? AND started_at <= ?`,
-		RunStatusFailed, formatTime(p.Now), p.UserID, p.ReportDate,
+		WHERE user_id = ? AND child_id = ? AND report_date = ? AND status = ? AND started_at <= ?`,
+		RunStatusFailed, formatTime(p.Now), p.UserID, childID, p.ReportDate,
 		RunStatusRunning, staleBefore); err != nil {
 		return ReportRun{}, fmt.Errorf("create report run: expire stale runs: %w", err)
 	}
@@ -141,8 +146,8 @@ func (s *Store) CreateReportRun(ctx context.Context, p CreateReportRunParams) (R
 	var activeID int64
 	err = tx.QueryRowContext(ctx, `
 		SELECT id FROM report_agent_runs
-		WHERE user_id = ? AND report_date = ? AND status = ?
-		LIMIT 1`, p.UserID, p.ReportDate, RunStatusRunning).Scan(&activeID)
+		WHERE user_id = ? AND child_id = ? AND report_date = ? AND status = ?
+		LIMIT 1`, p.UserID, childID, p.ReportDate, RunStatusRunning).Scan(&activeID)
 	if err == nil {
 		return ReportRun{}, ErrRunActive
 	}
@@ -152,11 +157,11 @@ func (s *Store) CreateReportRun(ctx context.Context, p CreateReportRunParams) (R
 
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO report_agent_runs
-		  (run_id, user_id, report_date, trigger, cutoff_at, idempotency_key,
+		  (run_id, user_id, child_id, report_date, trigger, cutoff_at, idempotency_key,
 		   status, model, started_at, finished_at, trace_json, error_code,
 		   result_hash, report_id, revision)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', '', '', NULL, 0)`,
-		p.RunID, p.UserID, p.ReportDate, p.Trigger, formatTime(p.CutoffAt),
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', '', '', NULL, 0)`,
+		p.RunID, p.UserID, childID, p.ReportDate, p.Trigger, formatTime(p.CutoffAt),
 		p.IdempotencyKey, RunStatusRunning, p.Model, formatTime(p.Now)); err != nil {
 		if isActiveRunIndexConflict(err) {
 			return ReportRun{}, ErrRunActive
@@ -187,32 +192,44 @@ func isActiveRunIndexConflict(err error) bool {
 // ReportRunByRunID loads one run scoped to a user. ErrNotFound means no such
 // run exists for that user.
 func (s *Store) ReportRunByRunID(ctx context.Context, userID int64, runID string) (ReportRun, error) {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return ReportRun{}, err
+	}
 	row := s.db.QueryRowContext(ctx,
-		`SELECT `+reportRunColumns+` FROM report_agent_runs WHERE user_id = ? AND run_id = ?`,
-		userID, runID)
+		`SELECT `+reportRunColumns+` FROM report_agent_runs WHERE user_id = ? AND child_id = ? AND run_id = ?`,
+		userID, childID, runID)
 	return scanReportRun(row)
 }
 
 // ActiveReportRun returns the running run for a user and report date, if any.
 func (s *Store) ActiveReportRun(ctx context.Context, userID int64, reportDate string) (ReportRun, error) {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return ReportRun{}, err
+	}
 	row := s.db.QueryRowContext(ctx, `
 		SELECT `+reportRunColumns+`
 		FROM report_agent_runs
-		WHERE user_id = ? AND report_date = ? AND status = ?
+		WHERE user_id = ? AND child_id = ? AND report_date = ? AND status = ?
 		ORDER BY started_at DESC, id DESC
-		LIMIT 1`, userID, reportDate, RunStatusRunning)
+		LIMIT 1`, userID, childID, reportDate, RunStatusRunning)
 	return scanReportRun(row)
 }
 
 // LatestReportRun returns the most recent run for a user and report date.
 // ErrNotFound means the date has no runs (for example a historical report).
 func (s *Store) LatestReportRun(ctx context.Context, userID int64, reportDate string) (ReportRun, error) {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return ReportRun{}, err
+	}
 	row := s.db.QueryRowContext(ctx, `
 		SELECT `+reportRunColumns+`
 		FROM report_agent_runs
-		WHERE user_id = ? AND report_date = ?
+		WHERE user_id = ? AND child_id = ? AND report_date = ?
 		ORDER BY started_at DESC, id DESC
-		LIMIT 1`, userID, reportDate)
+		LIMIT 1`, userID, childID, reportDate)
 	return scanReportRun(row)
 }
 
@@ -220,12 +237,16 @@ func (s *Store) LatestReportRun(ctx context.Context, userID int64, reportDate st
 // exists for the user and report date. The scheduler uses it to attempt each
 // date automatically at most once.
 func (s *Store) HasTriggeredReportRun(ctx context.Context, userID int64, reportDate, trigger string) (bool, error) {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return false, err
+	}
 	var exists int
 	if err := s.db.QueryRowContext(ctx, `
 		SELECT EXISTS(
 			SELECT 1 FROM report_agent_runs
-			WHERE user_id = ? AND report_date = ? AND trigger = ?
-		)`, userID, reportDate, trigger).Scan(&exists); err != nil {
+			WHERE user_id = ? AND child_id = ? AND report_date = ? AND trigger = ?
+		)`, userID, childID, reportDate, trigger).Scan(&exists); err != nil {
 		return false, fmt.Errorf("has triggered report run: %w", err)
 	}
 	return exists == 1, nil
@@ -242,16 +263,20 @@ func (s *Store) FinishReportRun(ctx context.Context, p FinishReportRunParams) er
 	defer tx.Rollback()
 
 	var (
-		id     int64
-		status string
+		id      int64
+		status  string
+		childID int64
 	)
 	err = tx.QueryRowContext(ctx,
-		`SELECT id, status FROM report_agent_runs WHERE run_id = ?`, p.RunID).Scan(&id, &status)
+		`SELECT id, status, child_id FROM report_agent_runs WHERE run_id = ?`, p.RunID).Scan(&id, &status, &childID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrRunNotFound
 	}
 	if err != nil {
 		return fmt.Errorf("finish report run: load: %w", err)
+	}
+	if ctxChild, ok := childIDFromContext(ctx); ok && ctxChild != childID {
+		return ErrRunNotFound
 	}
 
 	trace := ""

@@ -19,9 +19,9 @@ func TestQueryRecallLogsFiltersAndPagination(t *testing.T) {
 	base := time.Date(2026, 11, 15, 10, 0, 0, 0, time.UTC)
 	insert := func(wordID int64, notebookID int64, word string, known bool, prof, count int, at time.Time) {
 		_, err := st.db.ExecContext(ctx, `INSERT INTO recall_logs
-			(user_id, notebook_id, notebook_name, word_id, word, known, proficiency_after, review_count, reviewed_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			u.ID, notebookID, "本", wordID, word, boolInt(known), prof, count, formatTime(at))
+			(user_id, child_id, notebook_id, notebook_name, word_id, word, known, proficiency_after, review_count, reviewed_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			u.ID, nb.ChildID, notebookID, "本", wordID, word, boolInt(known), prof, count, formatTime(at))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -82,9 +82,20 @@ func (s *Store) insertUser(ctx context.Context, tx *sql.Tx, username, hash, defa
 		return User{}, Notebook{}, fmt.Errorf("user id: %w", err)
 	}
 
+	childRes, err := tx.ExecContext(ctx,
+		`INSERT INTO children (user_id, name, created_at, updated_at) VALUES (?, ?, ?, ?)`,
+		userID, DefaultChildName, formatTime(now), formatTime(now))
+	if err != nil {
+		return User{}, Notebook{}, fmt.Errorf("insert child: %w", err)
+	}
+	childID, err := childRes.LastInsertId()
+	if err != nil {
+		return User{}, Notebook{}, fmt.Errorf("child id: %w", err)
+	}
+
 	nbRes, err := tx.ExecContext(ctx,
-		`INSERT INTO notebooks (user_id, name, is_default, created_at, updated_at) VALUES (?, ?, 1, ?, ?)`,
-		userID, defaultNotebook, formatTime(now), formatTime(now))
+		`INSERT INTO notebooks (user_id, child_id, name, is_default, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)`,
+		userID, childID, defaultNotebook, formatTime(now), formatTime(now))
 	if err != nil {
 		return User{}, Notebook{}, fmt.Errorf("insert notebook: %w", err)
 	}
@@ -98,7 +109,7 @@ func (s *Store) insertUser(ctx context.Context, tx *sql.Tx, username, hash, defa
 	}
 
 	return User{ID: userID, Username: username, PasswordHash: hash, CreatedAt: now},
-		Notebook{ID: nbID, UserID: userID, Name: defaultNotebook, IsDefault: true, CreatedAt: now, UpdatedAt: now},
+		Notebook{ID: nbID, UserID: userID, ChildID: childID, Name: defaultNotebook, IsDefault: true, CreatedAt: now, UpdatedAt: now},
 		nil
 }
 
@@ -158,11 +169,16 @@ func (s *Store) UpdatePassword(ctx context.Context, userID int64, hash string) e
 	return nil
 }
 
-// DefaultNotebook returns the user's default notebook.
+// DefaultNotebook returns the current child's default notebook.
 func (s *Store) DefaultNotebook(ctx context.Context, userID int64) (Notebook, error) {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return Notebook{}, err
+	}
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, user_id, name, is_default, created_at, updated_at FROM notebooks WHERE user_id = ? AND is_default = 1`,
-		userID)
+		`SELECT id, user_id, child_id, name, is_default, created_at, updated_at
+		 FROM notebooks WHERE child_id = ? AND user_id = ? AND is_default = 1`,
+		childID, userID)
 	return scanNotebook(row)
 }
 
@@ -170,7 +186,7 @@ func scanNotebook(row interface{ Scan(...any) error }) (Notebook, error) {
 	var nb Notebook
 	var isDefault int
 	var created, updated string
-	if err := row.Scan(&nb.ID, &nb.UserID, &nb.Name, &isDefault, &created, &updated); err != nil {
+	if err := row.Scan(&nb.ID, &nb.UserID, &nb.ChildID, &nb.Name, &isDefault, &created, &updated); err != nil {
 		return Notebook{}, mapNoRows(err)
 	}
 	if err := scanTime(&nb.CreatedAt, created); err != nil {

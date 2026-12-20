@@ -68,15 +68,21 @@ const recallSummaryColumns = `round_id, user_id, notebook_id, status, comment, t
 // missing row returns ErrNotFound. An unparsable tips_json yields an empty tip
 // list, never an error.
 func (s *Store) RecallSummaryByRound(ctx context.Context, userID int64, roundID string) (RecallSummary, error) {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return RecallSummary{}, err
+	}
 	var (
 		out       RecallSummary
 		tipsJSON  string
 		startedAt string
 		generated sql.NullString
 	)
-	err := s.db.QueryRowContext(ctx, `SELECT `+recallSummaryColumns+`
+	err = s.db.QueryRowContext(ctx, `SELECT `+recallSummaryColumns+`
 		FROM recall_summaries
-		WHERE user_id = ? AND round_id = ?`, userID, roundID).Scan(
+		WHERE user_id = ? AND round_id = ?
+		  AND notebook_id IN (SELECT id FROM notebooks WHERE user_id = ? AND child_id = ?)`,
+		userID, roundID, userID, childID).Scan(
 		&out.RoundID, &out.UserID, &out.NotebookID, &out.Status, &out.Comment,
 		&tipsJSON, &out.Model, &out.PromptVersion, &out.AttemptCount, &out.LastError,
 		&startedAt, &generated)
@@ -109,6 +115,19 @@ func (s *Store) RecallSummaryByRound(ctx context.Context, userID int64, roundID 
 func (s *Store) ClaimRecallSummary(ctx context.Context, p ClaimRecallSummaryParams) (bool, error) {
 	if p.StaleAfter <= 0 {
 		p.StaleAfter = 2 * time.Minute
+	}
+	childID, err := s.childFor(ctx, p.UserID)
+	if err != nil {
+		return false, err
+	}
+	var owned int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM notebooks WHERE id = ? AND user_id = ? AND child_id = ?`,
+		p.NotebookID, p.UserID, childID).Scan(&owned); err != nil {
+		return false, fmt.Errorf("claim recall summary: check notebook: %w", err)
+	}
+	if owned == 0 {
+		return false, nil
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -188,13 +207,18 @@ func (s *Store) SaveRecallSummary(ctx context.Context, p SaveRecallSummaryParams
 	if err != nil {
 		return fmt.Errorf("save recall summary: encode tips: %w", err)
 	}
+	childID, err := s.childFor(ctx, p.UserID)
+	if err != nil {
+		return err
+	}
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE recall_summaries
 		SET status = ?, comment = ?, tips_json = ?, model = ?, prompt_version = ?,
 		    generated_at = ?
-		WHERE round_id = ? AND user_id = ? AND status <> ?`,
+		WHERE round_id = ? AND user_id = ? AND status <> ?
+		  AND notebook_id IN (SELECT id FROM notebooks WHERE user_id = ? AND child_id = ?)`,
 		RecallSummarySuccess, p.Comment, string(tipsJSON), p.Model, p.PromptVersion,
-		formatTime(p.GeneratedAt), p.RoundID, p.UserID, RecallSummarySuccess)
+		formatTime(p.GeneratedAt), p.RoundID, p.UserID, RecallSummarySuccess, p.UserID, childID)
 	if err != nil {
 		return fmt.Errorf("save recall summary: update: %w", err)
 	}
@@ -212,11 +236,16 @@ func (s *Store) SaveRecallSummary(ctx context.Context, p SaveRecallSummaryParams
 // success row. A missing row or a foreign user is a no-op. The now argument is
 // accepted for symmetry with the caller's clock; failure stores no timestamp.
 func (s *Store) FailRecallSummary(ctx context.Context, roundID string, userID int64, lastError string, now time.Time) error {
-	_, err := s.db.ExecContext(ctx, `
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `
 		UPDATE recall_summaries
 		SET status = ?, last_error = ?
-		WHERE round_id = ? AND user_id = ? AND status <> ?`,
-		RecallSummaryError, lastError, roundID, userID, RecallSummarySuccess)
+		WHERE round_id = ? AND user_id = ? AND status <> ?
+		  AND notebook_id IN (SELECT id FROM notebooks WHERE user_id = ? AND child_id = ?)`,
+		RecallSummaryError, lastError, roundID, userID, RecallSummarySuccess, userID, childID)
 	if err != nil {
 		return fmt.Errorf("fail recall summary: update: %w", err)
 	}

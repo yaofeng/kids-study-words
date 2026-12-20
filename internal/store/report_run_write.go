@@ -55,6 +55,10 @@ func (s *Store) WriteAgentReport(ctx context.Context, p AgentReportParams) (Agen
 	if p.GeneratedAt.IsZero() {
 		p.GeneratedAt = TimeNow()
 	}
+	childID, err := s.childFor(ctx, p.UserID)
+	if err != nil {
+		return AgentReportResult{}, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return AgentReportResult{}, fmt.Errorf("write agent report: begin: %w", err)
@@ -73,8 +77,8 @@ func (s *Store) WriteAgentReport(ctx context.Context, p AgentReportParams) (Agen
 	err = tx.QueryRowContext(ctx, `
 		SELECT id, run_id, status, result_hash, report_id
 		FROM report_agent_runs
-		WHERE user_id = ? AND idempotency_key = ?`,
-		p.UserID, p.IdempotencyKey).Scan(
+		WHERE user_id = ? AND child_id = ? AND idempotency_key = ?`,
+		p.UserID, childID, p.IdempotencyKey).Scan(
 		&runRowID, &runID, &runStatus, &runHash, &runReportID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AgentReportResult{}, ErrRunNotFound
@@ -92,7 +96,7 @@ func (s *Store) WriteAgentReport(ctx context.Context, p AgentReportParams) (Agen
 		if runHash != p.ResultHash {
 			return AgentReportResult{}, ErrIdempotencyConflict
 		}
-		saved, err := loadSavedAgentReport(ctx, tx, p.UserID, p.ReportDate, runReportID)
+		saved, err := loadSavedAgentReport(ctx, tx, p.UserID, childID, p.ReportDate, runReportID)
 		if err != nil {
 			return AgentReportResult{}, err
 		}
@@ -104,8 +108,8 @@ func (s *Store) WriteAgentReport(ctx context.Context, p AgentReportParams) (Agen
 	// longer running: a late older run must not overwrite newer data.
 	var existingCutoff sql.NullString
 	err = tx.QueryRowContext(ctx,
-		`SELECT cutoff_at FROM reports WHERE user_id = ? AND report_date = ?`,
-		p.UserID, p.ReportDate).Scan(&existingCutoff)
+		`SELECT cutoff_at FROM reports WHERE user_id = ? AND child_id = ? AND report_date = ?`,
+		p.UserID, childID, p.ReportDate).Scan(&existingCutoff)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return AgentReportResult{}, fmt.Errorf("write agent report: load existing cutoff: %w", err)
 	}
@@ -125,7 +129,7 @@ func (s *Store) WriteAgentReport(ctx context.Context, p AgentReportParams) (Agen
 	}
 
 	// 5. Report row, recommendation snapshots and system group.
-	saved, err := saveReportTx(ctx, tx, SaveReportParams{
+	saved, err := saveReportTx(ctx, tx, childID, SaveReportParams{
 		UserID:            p.UserID,
 		ReportDate:        p.ReportDate,
 		Score:             p.Score,
@@ -150,9 +154,9 @@ func (s *Store) WriteAgentReport(ctx context.Context, p AgentReportParams) (Agen
 	res, err := tx.ExecContext(ctx, `
 		UPDATE report_agent_runs
 		SET status = ?, result_hash = ?, report_id = ?, revision = ?, finished_at = ?
-		WHERE id = ? AND status = ?`,
+		WHERE id = ? AND child_id = ? AND status = ?`,
 		RunStatusSuccess, p.ResultHash, saved.ReportID, saved.Revision,
-		formatTime(p.GeneratedAt), runRowID, RunStatusRunning)
+		formatTime(p.GeneratedAt), runRowID, childID, RunStatusRunning)
 	if err != nil {
 		return AgentReportResult{}, fmt.Errorf("write agent report: update run: %w", err)
 	}
@@ -176,9 +180,9 @@ func (s *Store) WriteAgentReport(ctx context.Context, p AgentReportParams) (Agen
 // loadSavedAgentReport reads back the report a successful run already wrote.
 // The run's report_id is authoritative; a run without one falls back to the
 // date's report so old success rows still answer replay reads.
-func loadSavedAgentReport(ctx context.Context, tx *sql.Tx, userID int64, reportDate string, reportID sql.NullInt64) (AgentReportResult, error) {
-	query := `SELECT id, revision, generated_at FROM reports WHERE user_id = ? AND report_date = ?`
-	args := []any{userID, reportDate}
+func loadSavedAgentReport(ctx context.Context, tx *sql.Tx, userID, childID int64, reportDate string, reportID sql.NullInt64) (AgentReportResult, error) {
+	query := `SELECT id, revision, generated_at FROM reports WHERE user_id = ? AND child_id = ? AND report_date = ?`
+	args := []any{userID, childID, reportDate}
 	if reportID.Valid {
 		query = `SELECT id, revision, generated_at FROM reports WHERE id = ?`
 		args = []any{reportID.Int64}

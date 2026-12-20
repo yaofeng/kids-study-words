@@ -51,6 +51,7 @@ const defaultChatRunStaleAfter = 15 * time.Minute
 type ChatSession struct {
 	ID        string
 	UserID    int64
+	ChildID   int64
 	Title     string
 	CreatedAt time.Time
 	UpdatedAt time.Time
@@ -168,12 +169,12 @@ type sqlRunner interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-const chatSessionColumns = `id, user_id, title, created_at, updated_at`
+const chatSessionColumns = `id, user_id, child_id, title, created_at, updated_at`
 
 func scanChatSession(row interface{ Scan(...any) error }) (ChatSession, error) {
 	var s ChatSession
 	var created, updated string
-	if err := row.Scan(&s.ID, &s.UserID, &s.Title, &created, &updated); err != nil {
+	if err := row.Scan(&s.ID, &s.UserID, &s.ChildID, &s.Title, &created, &updated); err != nil {
 		return ChatSession{}, mapNoRows(err)
 	}
 	if err := scanTime(&s.CreatedAt, created); err != nil {
@@ -254,30 +255,41 @@ func newChatID() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
-func ensureChatSessionOwned(ctx context.Context, q sqlRunner, userID int64, sessionID string) error {
+func ensureChatSessionOwned(ctx context.Context, q sqlRunner, userID, childID int64, sessionID string) error {
 	var one int
-	err := q.QueryRowContext(ctx, `SELECT 1 FROM chat_sessions WHERE id = ? AND user_id = ?`, sessionID, userID).Scan(&one)
+	err := q.QueryRowContext(ctx,
+		`SELECT 1 FROM chat_sessions WHERE id = ? AND user_id = ? AND child_id = ?`,
+		sessionID, userID, childID).Scan(&one)
 	return mapNoRows(err)
 }
 
-func ensureChatRunOwned(ctx context.Context, q sqlRunner, userID int64, runID string) error {
+func ensureChatRunOwned(ctx context.Context, q sqlRunner, userID, childID int64, runID string) error {
 	var one int
-	err := q.QueryRowContext(ctx, `SELECT 1 FROM chat_runs WHERE run_id = ? AND user_id = ?`, runID, userID).Scan(&one)
+	err := q.QueryRowContext(ctx, `
+		SELECT 1 FROM chat_runs
+		WHERE run_id = ? AND user_id = ?
+		  AND session_id IN (SELECT id FROM chat_sessions WHERE user_id = ? AND child_id = ?)`,
+		runID, userID, userID, childID).Scan(&one)
 	return mapNoRows(err)
 }
 
 // findChatRunByIdempotency looks up an existing run by idempotency key. When
 // sessionID is empty it searches across the user's sessions.
-func findChatRunByIdempotency(ctx context.Context, q sqlRunner, userID int64, sessionID, key string) (ChatRun, bool, error) {
+func findChatRunByIdempotency(ctx context.Context, q sqlRunner, userID, childID int64, sessionID, key string) (ChatRun, bool, error) {
 	var row *sql.Row
 	if sessionID == "" {
 		row = q.QueryRowContext(ctx,
-			`SELECT `+chatRunColumns+` FROM chat_runs WHERE user_id = ? AND idempotency_key = ? ORDER BY id DESC LIMIT 1`,
-			userID, key)
+			`SELECT `+chatRunColumns+` FROM chat_runs
+			 WHERE user_id = ? AND idempotency_key = ?
+			   AND session_id IN (SELECT id FROM chat_sessions WHERE user_id = ? AND child_id = ?)
+			 ORDER BY id DESC LIMIT 1`,
+			userID, key, userID, childID)
 	} else {
 		row = q.QueryRowContext(ctx,
-			`SELECT `+chatRunColumns+` FROM chat_runs WHERE session_id = ? AND user_id = ? AND idempotency_key = ?`,
-			sessionID, userID, key)
+			`SELECT `+chatRunColumns+` FROM chat_runs
+			 WHERE session_id = ? AND user_id = ? AND idempotency_key = ?
+			   AND session_id IN (SELECT id FROM chat_sessions WHERE child_id = ?)`,
+			sessionID, userID, key, childID)
 	}
 	run, err := scanChatRun(row)
 	if errors.Is(err, ErrNotFound) {
@@ -315,6 +327,10 @@ func (s *Store) StartChatRun(ctx context.Context, p StartChatRunParams) (StartCh
 	if staleAfter <= 0 {
 		staleAfter = defaultChatRunStaleAfter
 	}
+	childID, err := s.childFor(ctx, p.UserID)
+	if err != nil {
+		return StartChatRunResult{}, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return StartChatRunResult{}, fmt.Errorf("begin: %w", err)
@@ -326,14 +342,14 @@ func (s *Store) StartChatRun(ctx context.Context, p StartChatRunParams) (StartCh
 	// matched across the user's runs so a retried first send is still deduped.
 	var session ChatSession
 	if p.SessionID == "" {
-		existing, found, err := findChatRunByIdempotency(ctx, tx, p.UserID, "", p.IdempotencyKey)
+		existing, found, err := findChatRunByIdempotency(ctx, tx, p.UserID, childID, "", p.IdempotencyKey)
 		if err != nil {
 			return StartChatRunResult{}, err
 		}
 		if found {
 			sess, err := scanChatSession(tx.QueryRowContext(ctx,
-				`SELECT `+chatSessionColumns+` FROM chat_sessions WHERE id = ? AND user_id = ?`,
-				existing.SessionID, p.UserID))
+				`SELECT `+chatSessionColumns+` FROM chat_sessions WHERE id = ? AND user_id = ? AND child_id = ?`,
+				existing.SessionID, p.UserID, childID))
 			if err != nil {
 				return StartChatRunResult{}, err
 			}
@@ -350,18 +366,18 @@ func (s *Store) StartChatRun(ctx context.Context, p StartChatRunParams) (StartCh
 			return StartChatRunResult{}, err
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO chat_sessions (id, user_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
-			id, p.UserID, p.SessionTitle, formatTime(p.Now), formatTime(p.Now)); err != nil {
+			`INSERT INTO chat_sessions (id, user_id, child_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			id, p.UserID, childID, p.SessionTitle, formatTime(p.Now), formatTime(p.Now)); err != nil {
 			return StartChatRunResult{}, fmt.Errorf("insert chat session: %w", err)
 		}
-		session = ChatSession{ID: id, UserID: p.UserID, Title: p.SessionTitle, CreatedAt: p.Now, UpdatedAt: p.Now}
+		session = ChatSession{ID: id, UserID: p.UserID, ChildID: childID, Title: p.SessionTitle, CreatedAt: p.Now, UpdatedAt: p.Now}
 	} else {
 		session, err = scanChatSession(tx.QueryRowContext(ctx,
-			`SELECT `+chatSessionColumns+` FROM chat_sessions WHERE id = ? AND user_id = ?`, p.SessionID, p.UserID))
+			`SELECT `+chatSessionColumns+` FROM chat_sessions WHERE id = ? AND user_id = ? AND child_id = ?`, p.SessionID, p.UserID, childID))
 		if err != nil {
 			return StartChatRunResult{}, err
 		}
-		existing, found, err := findChatRunByIdempotency(ctx, tx, p.UserID, session.ID, p.IdempotencyKey)
+		existing, found, err := findChatRunByIdempotency(ctx, tx, p.UserID, childID, session.ID, p.IdempotencyKey)
 		if err != nil {
 			return StartChatRunResult{}, err
 		}
@@ -379,8 +395,10 @@ func (s *Store) StartChatRun(ctx context.Context, p StartChatRunParams) (StartCh
 	if p.RetryOfRunID != "" {
 		var retries int
 		if err := tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM chat_runs WHERE user_id = ? AND retry_of_run_id = ? AND status IN (?, ?)`,
-			p.UserID, p.RetryOfRunID, ChatRunStatusRunning, ChatRunStatusDone).Scan(&retries); err != nil {
+			`SELECT COUNT(*) FROM chat_runs
+			 WHERE user_id = ? AND retry_of_run_id = ? AND status IN (?, ?)
+			   AND session_id IN (SELECT id FROM chat_sessions WHERE user_id = ? AND child_id = ?)`,
+			p.UserID, p.RetryOfRunID, ChatRunStatusRunning, ChatRunStatusDone, p.UserID, childID).Scan(&retries); err != nil {
 			return StartChatRunResult{}, fmt.Errorf("check retry: %w", err)
 		}
 		if retries > 0 {
@@ -420,16 +438,19 @@ func (s *Store) StartChatRun(ctx context.Context, p StartChatRunParams) (StartCh
 		}
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE chat_sessions SET updated_at = ? WHERE id = ? AND user_id = ?`,
-		formatTime(p.Now), session.ID, p.UserID); err != nil {
+		`UPDATE chat_sessions SET updated_at = ? WHERE id = ? AND user_id = ? AND child_id = ?`,
+		formatTime(p.Now), session.ID, p.UserID, childID); err != nil {
 		return StartChatRunResult{}, fmt.Errorf("touch chat session: %w", err)
 	}
 	session.UpdatedAt = p.Now
 
 	// A session may have at most one active run. Take over a stale one.
 	active, err := scanChatRun(tx.QueryRowContext(ctx,
-		`SELECT `+chatRunColumns+` FROM chat_runs WHERE session_id = ? AND user_id = ? AND status = ? ORDER BY id DESC LIMIT 1`,
-		session.ID, p.UserID, ChatRunStatusRunning))
+		`SELECT `+chatRunColumns+` FROM chat_runs
+		 WHERE session_id = ? AND user_id = ? AND status = ?
+		   AND session_id IN (SELECT id FROM chat_sessions WHERE child_id = ?)
+		 ORDER BY id DESC LIMIT 1`,
+		session.ID, p.UserID, ChatRunStatusRunning, childID))
 	switch {
 	case err == nil:
 		if active.StartedAt.After(p.Now.Add(-staleAfter)) {
@@ -480,10 +501,15 @@ func (s *Store) StartChatRun(ctx context.Context, p StartChatRunParams) (StartCh
 	return StartChatRunResult{Session: session, UserMessage: userMessage, Run: run}, nil
 }
 
-// ChatSessionByID loads a session owned by userID.
+// ChatSessionByID loads a session owned by the current child of userID.
 func (s *Store) ChatSessionByID(ctx context.Context, userID int64, sessionID string) (ChatSession, error) {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return ChatSession{}, err
+	}
 	return scanChatSession(s.db.QueryRowContext(ctx,
-		`SELECT `+chatSessionColumns+` FROM chat_sessions WHERE id = ? AND user_id = ?`, sessionID, userID))
+		`SELECT `+chatSessionColumns+` FROM chat_sessions WHERE id = ? AND user_id = ? AND child_id = ?`,
+		sessionID, userID, childID))
 }
 
 func encodeChatCursor(s ChatSession) string {
@@ -513,19 +539,22 @@ func (s *Store) ListChatSessions(ctx context.Context, userID int64, cursor strin
 	if limit > 100 {
 		limit = 100
 	}
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return ChatSessionPage{}, err
+	}
 	var rows *sql.Rows
-	var err error
 	if updatedAt, id, ok := decodeChatCursor(cursor); ok {
 		rows, err = s.db.QueryContext(ctx, `
 			SELECT `+chatSessionColumns+` FROM chat_sessions
-			WHERE user_id = ? AND (updated_at < ? OR (updated_at = ? AND id < ?))
+			WHERE user_id = ? AND child_id = ? AND (updated_at < ? OR (updated_at = ? AND id < ?))
 			ORDER BY updated_at DESC, id DESC LIMIT ?`,
-			userID, updatedAt, updatedAt, id, limit+1)
+			userID, childID, updatedAt, updatedAt, id, limit+1)
 	} else {
 		rows, err = s.db.QueryContext(ctx, `
 			SELECT `+chatSessionColumns+` FROM chat_sessions
-			WHERE user_id = ? ORDER BY updated_at DESC, id DESC LIMIT ?`,
-			userID, limit+1)
+			WHERE user_id = ? AND child_id = ? ORDER BY updated_at DESC, id DESC LIMIT ?`,
+			userID, childID, limit+1)
 	}
 	if err != nil {
 		return ChatSessionPage{}, fmt.Errorf("list chat sessions: %w", err)
@@ -552,9 +581,13 @@ func (s *Store) ListChatSessions(ctx context.Context, userID int64, cursor strin
 
 // RenameChatSession changes a session title owned by userID.
 func (s *Store) RenameChatSession(ctx context.Context, userID int64, sessionID, title string, now time.Time) error {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return err
+	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE chat_sessions SET title = ?, updated_at = ? WHERE id = ? AND user_id = ?`,
-		title, formatTime(now), sessionID, userID)
+		`UPDATE chat_sessions SET title = ?, updated_at = ? WHERE id = ? AND user_id = ? AND child_id = ?`,
+		title, formatTime(now), sessionID, userID, childID)
 	if err != nil {
 		return fmt.Errorf("rename chat session: %w", err)
 	}
@@ -571,12 +604,16 @@ func (s *Store) RenameChatSession(ctx context.Context, userID int64, sessionID, 
 // DeleteChatSession invalidates its in-flight proposals and removes the whole
 // session tree via foreign-key cascades.
 func (s *Store) DeleteChatSession(ctx context.Context, userID int64, sessionID string, now time.Time) error {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin: %w", err)
 	}
 	defer tx.Rollback()
-	if err := ensureChatSessionOwned(ctx, tx, userID, sessionID); err != nil {
+	if err := ensureChatSessionOwned(ctx, tx, userID, childID, sessionID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -589,7 +626,7 @@ func (s *Store) DeleteChatSession(ctx context.Context, userID int64, sessionID s
 		sessionID, userID); err != nil {
 		return fmt.Errorf("invalidate session proposals: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM chat_sessions WHERE id = ? AND user_id = ?`, sessionID, userID); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM chat_sessions WHERE id = ? AND user_id = ? AND child_id = ?`, sessionID, userID, childID); err != nil {
 		return fmt.Errorf("delete chat session: %w", err)
 	}
 	return tx.Commit()
@@ -597,7 +634,11 @@ func (s *Store) DeleteChatSession(ctx context.Context, userID int64, sessionID s
 
 // ListChatMessages returns a page of messages in ascending seq order.
 func (s *Store) ListChatMessages(ctx context.Context, userID int64, sessionID string, beforeSeq int64, limit int) (ChatMessagePage, error) {
-	if err := ensureChatSessionOwned(ctx, s.db, userID, sessionID); err != nil {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return ChatMessagePage{}, err
+	}
+	if err := ensureChatSessionOwned(ctx, s.db, userID, childID, sessionID); err != nil {
 		return ChatMessagePage{}, err
 	}
 	if limit <= 0 {
@@ -607,7 +648,6 @@ func (s *Store) ListChatMessages(ctx context.Context, userID int64, sessionID st
 		limit = 100
 	}
 	var rows *sql.Rows
-	var err error
 	if beforeSeq > 0 {
 		rows, err = s.db.QueryContext(ctx, `
 			SELECT `+chatMessageColumns+` FROM chat_messages
@@ -654,6 +694,10 @@ func (s *Store) FinishChatRun(ctx context.Context, p FinishChatRunParams) (ChatM
 	if p.Now.IsZero() {
 		p.Now = TimeNow()
 	}
+	childID, err := s.childFor(ctx, p.UserID)
+	if err != nil {
+		return ChatMessage{}, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return ChatMessage{}, fmt.Errorf("begin: %w", err)
@@ -661,8 +705,10 @@ func (s *Store) FinishChatRun(ctx context.Context, p FinishChatRunParams) (ChatM
 	defer tx.Rollback()
 
 	res, err := tx.ExecContext(ctx,
-		`UPDATE chat_runs SET status = ?, error_code = ?, finished_at = ? WHERE run_id = ? AND user_id = ? AND status = ?`,
-		p.Status, p.ErrorCode, formatTime(p.Now), p.RunID, p.UserID, ChatRunStatusRunning)
+		`UPDATE chat_runs SET status = ?, error_code = ?, finished_at = ?
+		 WHERE run_id = ? AND user_id = ? AND status = ?
+		   AND session_id IN (SELECT id FROM chat_sessions WHERE user_id = ? AND child_id = ?)`,
+		p.Status, p.ErrorCode, formatTime(p.Now), p.RunID, p.UserID, ChatRunStatusRunning, p.UserID, childID)
 	if err != nil {
 		return ChatMessage{}, fmt.Errorf("finish chat run: %w", err)
 	}
@@ -673,7 +719,10 @@ func (s *Store) FinishChatRun(ctx context.Context, p FinishChatRunParams) (ChatM
 	if n == 0 {
 		var exists int
 		if err := tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM chat_runs WHERE run_id = ? AND user_id = ?`, p.RunID, p.UserID).Scan(&exists); err != nil {
+			`SELECT COUNT(*) FROM chat_runs
+			 WHERE run_id = ? AND user_id = ?
+			   AND session_id IN (SELECT id FROM chat_sessions WHERE user_id = ? AND child_id = ?)`,
+			p.RunID, p.UserID, p.UserID, childID).Scan(&exists); err != nil {
 			return ChatMessage{}, fmt.Errorf("check chat run: %w", err)
 		}
 		if exists == 0 {
@@ -718,8 +767,8 @@ func (s *Store) FinishChatRun(ctx context.Context, p FinishChatRunParams) (ChatM
 		return ChatMessage{}, fmt.Errorf("assistant message id: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE chat_sessions SET updated_at = ? WHERE id = ? AND user_id = ?`,
-		formatTime(p.Now), sessionID, p.UserID); err != nil {
+		`UPDATE chat_sessions SET updated_at = ? WHERE id = ? AND user_id = ? AND child_id = ?`,
+		formatTime(p.Now), sessionID, p.UserID, childID); err != nil {
 		return ChatMessage{}, fmt.Errorf("touch chat session: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -731,35 +780,59 @@ func (s *Store) FinishChatRun(ctx context.Context, p FinishChatRunParams) (ChatM
 	}, nil
 }
 
-// ChatMessageByID loads one message scoped through its session's owner.
+// ChatMessageByID loads one message scoped through its session's owner and
+// current child.
 func (s *Store) ChatMessageByID(ctx context.Context, userID, messageID int64) (ChatMessage, error) {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return ChatMessage{}, err
+	}
 	return scanChatMessage(s.db.QueryRowContext(ctx, `
 		SELECT m.id, m.session_id, m.seq, m.role, m.blocks_json, m.status, m.created_at
 		FROM chat_messages m JOIN chat_sessions s ON s.id = m.session_id
-		WHERE m.id = ? AND s.user_id = ?`, messageID, userID))
+		WHERE m.id = ? AND s.user_id = ? AND s.child_id = ?`, messageID, userID, childID))
 }
 
-// ChatRunByRunID loads one run owned by userID.
+// ChatRunByRunID loads one run owned by the current child of userID.
 func (s *Store) ChatRunByRunID(ctx context.Context, userID int64, runID string) (ChatRun, error) {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return ChatRun{}, err
+	}
 	return scanChatRun(s.db.QueryRowContext(ctx,
-		`SELECT `+chatRunColumns+` FROM chat_runs WHERE run_id = ? AND user_id = ?`, runID, userID))
+		`SELECT `+chatRunColumns+` FROM chat_runs
+		 WHERE run_id = ? AND user_id = ?
+		   AND session_id IN (SELECT id FROM chat_sessions WHERE user_id = ? AND child_id = ?)`,
+		runID, userID, userID, childID))
 }
 
 // ActiveChatRun returns the running run for a session, if any.
 func (s *Store) ActiveChatRun(ctx context.Context, userID int64, sessionID string) (ChatRun, error) {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return ChatRun{}, err
+	}
 	return scanChatRun(s.db.QueryRowContext(ctx,
-		`SELECT `+chatRunColumns+` FROM chat_runs WHERE session_id = ? AND user_id = ? AND status = ? ORDER BY id DESC LIMIT 1`,
-		sessionID, userID, ChatRunStatusRunning))
+		`SELECT `+chatRunColumns+` FROM chat_runs
+		 WHERE session_id = ? AND user_id = ? AND status = ?
+		   AND session_id IN (SELECT id FROM chat_sessions WHERE user_id = ? AND child_id = ?)
+		 ORDER BY id DESC LIMIT 1`,
+		sessionID, userID, ChatRunStatusRunning, userID, childID))
 }
 
 // HasRetryForRun reports whether originalRunID already has a running or
 // successful retry for userID.
 func (s *Store) HasRetryForRun(ctx context.Context, userID int64, originalRunID string) (bool, error) {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return false, err
+	}
 	var n int
 	if err := s.db.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM chat_runs
-		WHERE user_id = ? AND retry_of_run_id = ? AND status IN (?, ?)`,
-		userID, originalRunID, ChatRunStatusRunning, ChatRunStatusDone).Scan(&n); err != nil {
+		WHERE user_id = ? AND retry_of_run_id = ? AND status IN (?, ?)
+		  AND session_id IN (SELECT id FROM chat_sessions WHERE user_id = ? AND child_id = ?)`,
+		userID, originalRunID, ChatRunStatusRunning, ChatRunStatusDone, userID, childID).Scan(&n); err != nil {
 		return false, fmt.Errorf("check chat retry: %w", err)
 	}
 	return n > 0, nil
@@ -768,10 +841,15 @@ func (s *Store) HasRetryForRun(ctx context.Context, userID int64, originalRunID 
 // RetriedRunIDs returns original failed run IDs in a session that already
 // have a running or successful retry.
 func (s *Store) RetriedRunIDs(ctx context.Context, userID int64, sessionID string) (map[string]bool, error) {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT DISTINCT retry_of_run_id FROM chat_runs
-		WHERE user_id = ? AND session_id = ? AND retry_of_run_id <> '' AND status IN (?, ?)`,
-		userID, sessionID, ChatRunStatusRunning, ChatRunStatusDone)
+		WHERE user_id = ? AND session_id = ? AND retry_of_run_id <> '' AND status IN (?, ?)
+		  AND session_id IN (SELECT id FROM chat_sessions WHERE user_id = ? AND child_id = ?)`,
+		userID, sessionID, ChatRunStatusRunning, ChatRunStatusDone, userID, childID)
 	if err != nil {
 		return nil, fmt.Errorf("list retried run ids: %w", err)
 	}
@@ -913,7 +991,11 @@ func (s *Store) InvalidateChatProposalsForAuthSession(ctx context.Context, userI
 
 // AppendChatRunEvent appends one persisted SSE event owned by userID.
 func (s *Store) AppendChatRunEvent(ctx context.Context, userID int64, runID string, seq int64, payload []byte, now time.Time) error {
-	if err := ensureChatRunOwned(ctx, s.db, userID, runID); err != nil {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if err := ensureChatRunOwned(ctx, s.db, userID, childID, runID); err != nil {
 		return err
 	}
 	if _, err := s.db.ExecContext(ctx,
@@ -926,7 +1008,11 @@ func (s *Store) AppendChatRunEvent(ctx context.Context, userID int64, runID stri
 
 // ListChatRunEvents returns persisted events with seq greater than afterSeq.
 func (s *Store) ListChatRunEvents(ctx context.Context, userID int64, runID string, afterSeq int64) ([]ChatRunEvent, error) {
-	if err := ensureChatRunOwned(ctx, s.db, userID, runID); err != nil {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if err := ensureChatRunOwned(ctx, s.db, userID, childID, runID); err != nil {
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, `
@@ -958,6 +1044,10 @@ func (s *Store) CreateChatProposal(ctx context.Context, p CreateChatProposalPara
 	if p.Now.IsZero() {
 		p.Now = TimeNow()
 	}
+	childID, err := s.childFor(ctx, p.UserID)
+	if err != nil {
+		return ChatProposal{}, false, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return ChatProposal{}, false, fmt.Errorf("begin: %w", err)
@@ -966,7 +1056,10 @@ func (s *Store) CreateChatProposal(ctx context.Context, p CreateChatProposalPara
 
 	var runSessionID string
 	if err := tx.QueryRowContext(ctx,
-		`SELECT session_id FROM chat_runs WHERE run_id = ? AND user_id = ?`, p.RunID, p.UserID).Scan(&runSessionID); err != nil {
+		`SELECT session_id FROM chat_runs
+		 WHERE run_id = ? AND user_id = ?
+		   AND session_id IN (SELECT id FROM chat_sessions WHERE user_id = ? AND child_id = ?)`,
+		p.RunID, p.UserID, p.UserID, childID).Scan(&runSessionID); err != nil {
 		return ChatProposal{}, false, mapNoRows(err)
 	}
 	if runSessionID != p.SessionID {
@@ -977,9 +1070,11 @@ func (s *Store) CreateChatProposal(ctx context.Context, p CreateChatProposalPara
 		SELECT `+chatProposalColumns+` FROM chat_proposals
 		WHERE run_id = ? AND user_id = ? AND tool_name = ? AND args_digest = ?
 		  AND status IN (?, ?, ?, ?)
+		  AND session_id IN (SELECT id FROM chat_sessions WHERE user_id = ? AND child_id = ?)
 		ORDER BY created_at DESC, id DESC LIMIT 1`,
 		p.RunID, p.UserID, p.ToolName, p.ArgsDigest,
-		ChatProposalStatusPending, ChatProposalStatusConfirmed, ChatProposalStatusExecuting, ChatProposalStatusExecuted))
+		ChatProposalStatusPending, ChatProposalStatusConfirmed, ChatProposalStatusExecuting, ChatProposalStatusExecuted,
+		p.UserID, childID))
 	if err == nil {
 		return existing, true, nil
 	}
@@ -1014,20 +1109,34 @@ func (s *Store) CreateChatProposal(ctx context.Context, p CreateChatProposalPara
 	return proposal, false, nil
 }
 
-// ChatProposalByID loads a proposal owned by userID.
+// ChatProposalByID loads a proposal owned by the current child's user.
 func (s *Store) ChatProposalByID(ctx context.Context, userID int64, proposalID string) (ChatProposal, error) {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return ChatProposal{}, err
+	}
 	return scanChatProposal(s.db.QueryRowContext(ctx,
-		`SELECT `+chatProposalColumns+` FROM chat_proposals WHERE id = ? AND user_id = ?`, proposalID, userID))
+		`SELECT `+chatProposalColumns+` FROM chat_proposals
+		 WHERE id = ? AND user_id = ?
+		   AND session_id IN (SELECT id FROM chat_sessions WHERE user_id = ? AND child_id = ?)`,
+		proposalID, userID, userID, childID))
 }
 
-// ListChatProposalsByRun lists proposals of a run owned by userID.
+// ListChatProposalsByRun lists proposals of a run owned by the current child.
 func (s *Store) ListChatProposalsByRun(ctx context.Context, userID int64, runID string) ([]ChatProposal, error) {
-	if err := ensureChatRunOwned(ctx, s.db, userID, runID); err != nil {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if err := ensureChatRunOwned(ctx, s.db, userID, childID, runID); err != nil {
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+chatProposalColumns+` FROM chat_proposals WHERE run_id = ? AND user_id = ? ORDER BY created_at ASC, id ASC`,
-		runID, userID)
+		`SELECT `+chatProposalColumns+` FROM chat_proposals
+		 WHERE run_id = ? AND user_id = ?
+		   AND session_id IN (SELECT id FROM chat_sessions WHERE user_id = ? AND child_id = ?)
+		 ORDER BY created_at ASC, id ASC`,
+		runID, userID, userID, childID)
 	if err != nil {
 		return nil, fmt.Errorf("list chat proposals: %w", err)
 	}
@@ -1046,13 +1155,20 @@ func (s *Store) ListChatProposalsByRun(ctx context.Context, userID int64, runID 
 // ConfirmChatProposal transitions one pending proposal to confirmed. It is
 // bound to the initiating login session and rejects expired proposals.
 func (s *Store) ConfirmChatProposal(ctx context.Context, userID int64, proposalID, authSessionHash string, now time.Time) (ChatProposal, error) {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return ChatProposal{}, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return ChatProposal{}, fmt.Errorf("begin: %w", err)
 	}
 	defer tx.Rollback()
 	p, err := scanChatProposal(tx.QueryRowContext(ctx,
-		`SELECT `+chatProposalColumns+` FROM chat_proposals WHERE id = ? AND user_id = ?`, proposalID, userID))
+		`SELECT `+chatProposalColumns+` FROM chat_proposals
+		 WHERE id = ? AND user_id = ?
+		   AND session_id IN (SELECT id FROM chat_sessions WHERE user_id = ? AND child_id = ?)`,
+		proposalID, userID, userID, childID))
 	if err != nil {
 		return ChatProposal{}, err
 	}
@@ -1064,8 +1180,10 @@ func (s *Store) ConfirmChatProposal(ctx context.Context, userID int64, proposalI
 	}
 	if !p.ExpiresAt.After(now) {
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE chat_proposals SET status = ?, decided_at = ? WHERE id = ? AND user_id = ? AND status = ?`,
-			ChatProposalStatusExpired, formatTime(now), proposalID, userID, ChatProposalStatusPending); err != nil {
+			`UPDATE chat_proposals SET status = ?, decided_at = ?
+			 WHERE id = ? AND user_id = ? AND status = ?
+			   AND session_id IN (SELECT id FROM chat_sessions WHERE user_id = ? AND child_id = ?)`,
+			ChatProposalStatusExpired, formatTime(now), proposalID, userID, ChatProposalStatusPending, userID, childID); err != nil {
 			return ChatProposal{}, fmt.Errorf("expire chat proposal: %w", err)
 		}
 		if err := tx.Commit(); err != nil {
@@ -1074,8 +1192,10 @@ func (s *Store) ConfirmChatProposal(ctx context.Context, userID int64, proposalI
 		return ChatProposal{}, ErrChatProposalExpired
 	}
 	res, err := tx.ExecContext(ctx,
-		`UPDATE chat_proposals SET status = ?, decided_at = ? WHERE id = ? AND user_id = ? AND status = ?`,
-		ChatProposalStatusConfirmed, formatTime(now), proposalID, userID, ChatProposalStatusPending)
+		`UPDATE chat_proposals SET status = ?, decided_at = ?
+		 WHERE id = ? AND user_id = ? AND status = ?
+		   AND session_id IN (SELECT id FROM chat_sessions WHERE user_id = ? AND child_id = ?)`,
+		ChatProposalStatusConfirmed, formatTime(now), proposalID, userID, ChatProposalStatusPending, userID, childID)
 	if err != nil {
 		return ChatProposal{}, fmt.Errorf("confirm chat proposal: %w", err)
 	}
@@ -1096,13 +1216,20 @@ func (s *Store) ConfirmChatProposal(ctx context.Context, userID int64, proposalI
 
 // CancelChatProposal cancels a pending proposal on the initiating device.
 func (s *Store) CancelChatProposal(ctx context.Context, userID int64, proposalID, authSessionHash string, now time.Time) (ChatProposal, error) {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return ChatProposal{}, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return ChatProposal{}, fmt.Errorf("begin: %w", err)
 	}
 	defer tx.Rollback()
 	p, err := scanChatProposal(tx.QueryRowContext(ctx,
-		`SELECT `+chatProposalColumns+` FROM chat_proposals WHERE id = ? AND user_id = ?`, proposalID, userID))
+		`SELECT `+chatProposalColumns+` FROM chat_proposals
+		 WHERE id = ? AND user_id = ?
+		   AND session_id IN (SELECT id FROM chat_sessions WHERE user_id = ? AND child_id = ?)`,
+		proposalID, userID, userID, childID))
 	if err != nil {
 		return ChatProposal{}, err
 	}
@@ -1114,8 +1241,10 @@ func (s *Store) CancelChatProposal(ctx context.Context, userID int64, proposalID
 	}
 	if !p.ExpiresAt.After(now) {
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE chat_proposals SET status = ?, decided_at = ? WHERE id = ? AND user_id = ? AND status = ?`,
-			ChatProposalStatusExpired, formatTime(now), proposalID, userID, ChatProposalStatusPending); err != nil {
+			`UPDATE chat_proposals SET status = ?, decided_at = ?
+			 WHERE id = ? AND user_id = ? AND status = ?
+			   AND session_id IN (SELECT id FROM chat_sessions WHERE user_id = ? AND child_id = ?)`,
+			ChatProposalStatusExpired, formatTime(now), proposalID, userID, ChatProposalStatusPending, userID, childID); err != nil {
 			return ChatProposal{}, fmt.Errorf("expire chat proposal: %w", err)
 		}
 		if err := tx.Commit(); err != nil {
@@ -1124,8 +1253,10 @@ func (s *Store) CancelChatProposal(ctx context.Context, userID int64, proposalID
 		return ChatProposal{}, ErrChatProposalExpired
 	}
 	res, err := tx.ExecContext(ctx,
-		`UPDATE chat_proposals SET status = ?, decided_at = ? WHERE id = ? AND user_id = ? AND status = ?`,
-		ChatProposalStatusCanceled, formatTime(now), proposalID, userID, ChatProposalStatusPending)
+		`UPDATE chat_proposals SET status = ?, decided_at = ?
+		 WHERE id = ? AND user_id = ? AND status = ?
+		   AND session_id IN (SELECT id FROM chat_sessions WHERE user_id = ? AND child_id = ?)`,
+		ChatProposalStatusCanceled, formatTime(now), proposalID, userID, ChatProposalStatusPending, userID, childID)
 	if err != nil {
 		return ChatProposal{}, fmt.Errorf("cancel chat proposal: %w", err)
 	}
@@ -1146,9 +1277,15 @@ func (s *Store) CancelChatProposal(ctx context.Context, userID int64, proposalID
 
 // ExpireChatProposal moves a pending proposal to expired.
 func (s *Store) ExpireChatProposal(ctx context.Context, userID int64, proposalID string, now time.Time) (ChatProposal, error) {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return ChatProposal{}, err
+	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE chat_proposals SET status = ?, decided_at = ? WHERE id = ? AND user_id = ? AND status = ?`,
-		ChatProposalStatusExpired, formatTime(now), proposalID, userID, ChatProposalStatusPending)
+		`UPDATE chat_proposals SET status = ?, decided_at = ?
+		 WHERE id = ? AND user_id = ? AND status = ?
+		   AND session_id IN (SELECT id FROM chat_sessions WHERE user_id = ? AND child_id = ?)`,
+		ChatProposalStatusExpired, formatTime(now), proposalID, userID, ChatProposalStatusPending, userID, childID)
 	if err != nil {
 		return ChatProposal{}, fmt.Errorf("expire chat proposal: %w", err)
 	}
@@ -1167,9 +1304,15 @@ func (s *Store) ExpireChatProposal(ctx context.Context, userID int64, proposalID
 
 // ClaimChatProposal atomically claims a confirmed proposal for execution.
 func (s *Store) ClaimChatProposal(ctx context.Context, userID int64, proposalID string, now time.Time) (ChatProposal, error) {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return ChatProposal{}, err
+	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE chat_proposals SET status = ? WHERE id = ? AND user_id = ? AND status = ?`,
-		ChatProposalStatusExecuting, proposalID, userID, ChatProposalStatusConfirmed)
+		`UPDATE chat_proposals SET status = ?
+		 WHERE id = ? AND user_id = ? AND status = ?
+		   AND session_id IN (SELECT id FROM chat_sessions WHERE user_id = ? AND child_id = ?)`,
+		ChatProposalStatusExecuting, proposalID, userID, ChatProposalStatusConfirmed, userID, childID)
 	if err != nil {
 		return ChatProposal{}, fmt.Errorf("claim chat proposal: %w", err)
 	}
@@ -1191,9 +1334,15 @@ func (s *Store) FinishChatProposal(ctx context.Context, userID int64, proposalID
 	if status != ChatProposalStatusExecuted && status != ChatProposalStatusFailed {
 		return ErrChatProposalConflict
 	}
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return err
+	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE chat_proposals SET status = ?, result_json = ?, decided_at = ? WHERE id = ? AND user_id = ? AND status = ?`,
-		status, string(resultJSON), formatTime(now), proposalID, userID, ChatProposalStatusExecuting)
+		`UPDATE chat_proposals SET status = ?, result_json = ?, decided_at = ?
+		 WHERE id = ? AND user_id = ? AND status = ?
+		   AND session_id IN (SELECT id FROM chat_sessions WHERE user_id = ? AND child_id = ?)`,
+		status, string(resultJSON), formatTime(now), proposalID, userID, ChatProposalStatusExecuting, userID, childID)
 	if err != nil {
 		return fmt.Errorf("finish chat proposal: %w", err)
 	}
@@ -1217,11 +1366,15 @@ func (s *Store) InvalidateChatProposals(ctx context.Context, userID int64, runID
 
 // UserWordByID loads a word and its notebook, both scoped to userID.
 func (s *Store) UserWordByID(ctx context.Context, userID, wordID int64) (Word, Notebook, error) {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return Word{}, Notebook{}, err
+	}
 	w, err := scanWord(s.db.QueryRowContext(ctx, `
 		SELECT w.id, w.notebook_id, w.word, w.phonetic, w.translation, w.definition, w.examples_json,
 		       w.proficiency, w.added_at, w.last_reviewed_at, w.review_count
 		FROM words w JOIN notebooks n ON n.id = w.notebook_id
-		WHERE w.id = ? AND n.user_id = ?`, wordID, userID))
+		WHERE w.id = ? AND n.user_id = ? AND n.child_id = ?`, wordID, userID, childID))
 	if err != nil {
 		return Word{}, Notebook{}, err
 	}

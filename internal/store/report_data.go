@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -271,11 +272,15 @@ func (s *Store) HasRecallLogsBetween(ctx context.Context, userID int64, after, u
 	if !after.Before(until) {
 		return false, nil
 	}
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return false, err
+	}
 	var exists int
 	if err := s.db.QueryRowContext(ctx, `
 		SELECT EXISTS(SELECT 1 FROM recall_logs
-			WHERE user_id = ? AND reviewed_at >= ? AND reviewed_at < ?)`,
-		userID, formatTime(after), formatTime(until)).Scan(&exists); err != nil {
+			WHERE user_id = ? AND child_id = ? AND reviewed_at >= ? AND reviewed_at < ?)`,
+		userID, childID, formatTime(after), formatTime(until)).Scan(&exists); err != nil {
 		return false, fmt.Errorf("check recall logs between: %w", err)
 	}
 	return exists == 1, nil
@@ -283,11 +288,15 @@ func (s *Store) HasRecallLogsBetween(ctx context.Context, userID int64, after, u
 
 // recallLogsBetween returns the user's logs in the half-open window [from, to).
 func (s *Store) recallLogsBetween(ctx context.Context, userID int64, from, to time.Time) ([]RecallLog, error) {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+recallLogColumns+`
 		FROM recall_logs
-		WHERE user_id = ? AND reviewed_at >= ? AND reviewed_at < ?
+		WHERE user_id = ? AND child_id = ? AND reviewed_at >= ? AND reviewed_at < ?
 		ORDER BY reviewed_at ASC, id ASC`,
-		userID, formatTime(from), formatTime(to))
+		userID, childID, formatTime(from), formatTime(to))
 	if err != nil {
 		return nil, fmt.Errorf("load report logs: %w", err)
 	}
@@ -308,11 +317,15 @@ func (s *Store) recallLogsBetween(ctx context.Context, userID int64, from, to ti
 // exactly at cutoff is post-cutoff: report windows are strictly half-open, so
 // it is not part of the state at cutoff.
 func (s *Store) recallLogsAfter(ctx context.Context, userID int64, after time.Time) ([]RecallLog, error) {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+recallLogColumns+`
 		FROM recall_logs
-		WHERE user_id = ? AND reviewed_at >= ?
+		WHERE user_id = ? AND child_id = ? AND reviewed_at >= ?
 		ORDER BY reviewed_at ASC, id ASC`,
-		userID, formatTime(after))
+		userID, childID, formatTime(after))
 	if err != nil {
 		return nil, fmt.Errorf("load report logs after cutoff: %w", err)
 	}
@@ -388,6 +401,16 @@ func (s *Store) reportWords(ctx context.Context, notebookID int64, cutoff time.T
 // only later answers exist the earliest of them is inverted; words with no
 // answers at all keep their current row (imports may carry progress).
 func (s *Store) ListWordsAtCutoff(ctx context.Context, notebookID int64, cutoff time.Time) ([]Word, error) {
+	if ctxChild, ok := childIDFromContext(ctx); ok {
+		var nbChild int64
+		err := s.db.QueryRowContext(ctx, `SELECT child_id FROM notebooks WHERE id = ?`, notebookID).Scan(&nbChild)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && nbChild != ctxChild) {
+			return []Word{}, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("list words at cutoff: check notebook: %w", err)
+		}
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT `+wordColumns+`
 		FROM words
@@ -446,7 +469,7 @@ func (s *Store) ListWordsAtCutoff(ctx context.Context, notebookID int64, cutoff 
 func (s *Store) lastRecallLogsBeforeCutoff(ctx context.Context, notebookID int64, cutoff time.Time) (map[int64]RecallLog, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+recallLogColumns+`
 		FROM (
-			SELECT l.id, l.user_id, l.notebook_id, l.notebook_name, l.word_id, l.word,
+			SELECT l.id, l.user_id, l.child_id, l.notebook_id, l.notebook_name, l.word_id, l.word,
 			       l.known, l.proficiency_after, l.review_count, l.reviewed_at, l.round_id,
 			       ROW_NUMBER() OVER (
 			           PARTITION BY l.word_id
@@ -454,7 +477,7 @@ func (s *Store) lastRecallLogsBeforeCutoff(ctx context.Context, notebookID int64
 			       ) AS rn
 			FROM recall_logs l
 			JOIN words w ON w.id = l.word_id
-			JOIN notebooks n ON n.id = w.notebook_id AND n.user_id = l.user_id
+			JOIN notebooks n ON n.id = w.notebook_id AND n.user_id = l.user_id AND n.child_id = l.child_id
 			WHERE w.notebook_id = ? AND l.reviewed_at < ?
 		) AS ranked
 		WHERE rn = 1`, notebookID, formatTime(cutoff))
@@ -467,7 +490,7 @@ func (s *Store) lastRecallLogsBeforeCutoff(ctx context.Context, notebookID int64
 func (s *Store) firstRecallLogsFromCutoff(ctx context.Context, notebookID int64, cutoff time.Time) (map[int64]RecallLog, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+recallLogColumns+`
 		FROM (
-			SELECT l.id, l.user_id, l.notebook_id, l.notebook_name, l.word_id, l.word,
+			SELECT l.id, l.user_id, l.child_id, l.notebook_id, l.notebook_name, l.word_id, l.word,
 			       l.known, l.proficiency_after, l.review_count, l.reviewed_at, l.round_id,
 			       ROW_NUMBER() OVER (
 			           PARTITION BY l.word_id
@@ -475,7 +498,7 @@ func (s *Store) firstRecallLogsFromCutoff(ctx context.Context, notebookID int64,
 			       ) AS rn
 			FROM recall_logs l
 			JOIN words w ON w.id = l.word_id
-			JOIN notebooks n ON n.id = w.notebook_id AND n.user_id = l.user_id
+			JOIN notebooks n ON n.id = w.notebook_id AND n.user_id = l.user_id AND n.child_id = l.child_id
 			WHERE w.notebook_id = ? AND l.reviewed_at >= ?
 		) AS ranked
 		WHERE rn = 1`, notebookID, formatTime(cutoff))

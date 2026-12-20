@@ -25,17 +25,20 @@ func (s *Store) AnswerWordInRound(ctx context.Context, notebookID, wordID int64,
 
 	var proficiency, reviewCount int
 	var wordText, notebookName string
-	var userID int64
+	var userID, childID int64
 	err = tx.QueryRowContext(ctx, `
-		SELECT w.proficiency, w.review_count, w.word, n.name, n.user_id
+		SELECT w.proficiency, w.review_count, w.word, n.name, n.user_id, n.child_id
 		FROM words w JOIN notebooks n ON n.id = w.notebook_id
 		WHERE w.id = ? AND w.notebook_id = ?`, wordID, notebookID).
-		Scan(&proficiency, &reviewCount, &wordText, &notebookName, &userID)
+		Scan(&proficiency, &reviewCount, &wordText, &notebookName, &userID, &childID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Word{}, RecallLog{}, ErrNotFound
 	}
 	if err != nil {
 		return Word{}, RecallLog{}, fmt.Errorf("load word: %w", err)
+	}
+	if ctxChild, ok := childIDFromContext(ctx); ok && ctxChild != childID {
+		return Word{}, RecallLog{}, ErrNotFound
 	}
 
 	newProficiency := proficiency
@@ -60,9 +63,9 @@ func (s *Store) AnswerWordInRound(ctx context.Context, notebookID, wordID int64,
 	}
 	res, err := tx.ExecContext(ctx, `
 		INSERT INTO recall_logs
-		  (user_id, notebook_id, notebook_name, word_id, word, known, proficiency_after, review_count, reviewed_at, round_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		userID, notebookID, notebookName, wordID, wordText, boolInt(known), newProficiency, newCount, stamp, roundID)
+		  (user_id, child_id, notebook_id, notebook_name, word_id, word, known, proficiency_after, review_count, reviewed_at, round_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		userID, childID, notebookID, notebookName, wordID, wordText, boolInt(known), newProficiency, newCount, stamp, roundID)
 	if err != nil {
 		return Word{}, RecallLog{}, fmt.Errorf("insert recall log: %w", err)
 	}
@@ -82,6 +85,7 @@ func (s *Store) AnswerWordInRound(ctx context.Context, notebookID, wordID int64,
 	log := RecallLog{
 		ID:               logID,
 		UserID:           userID,
+		ChildID:          childID,
 		NotebookID:       &notebookID,
 		NotebookName:     notebookName,
 		WordID:           &wordID,

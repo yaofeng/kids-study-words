@@ -147,9 +147,13 @@ func (s *Store) export(ctx context.Context, userID int64, only *int64) (ExportFi
 }
 
 func (s *Store) exportLogs(ctx context.Context, userID int64, only *int64) ([]ExportLog, error) {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
 	query := `SELECT notebook_name, word, known, proficiency_after, review_count, reviewed_at
-	          FROM recall_logs WHERE user_id = ?`
-	args := []any{userID}
+	          FROM recall_logs WHERE user_id = ? AND child_id = ?`
+	args := []any{userID, childID}
 	if only != nil {
 		query += ` AND notebook_id = ?`
 		args = append(args, *only)

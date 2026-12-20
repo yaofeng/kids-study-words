@@ -24,7 +24,7 @@ func runParams(userID int64, runID, reportDate, trigger, key string, now time.Ti
 func TestReportRunLifecycle(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()
-	u, _, err := st.CreateFirstUser(ctx, "parent", "hash", "默认生词本")
+	u, nb, err := st.CreateFirstUser(ctx, "parent", "hash", "默认生词本")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,8 +76,8 @@ func TestReportRunLifecycle(t *testing.T) {
 	}
 
 	res, err := st.db.ExecContext(ctx, `
-		INSERT INTO reports (user_id, report_date, status, revision, updated_at)
-		VALUES (?, '2026-12-12', 'success', 1, ?)`, u.ID, formatTime(now))
+		INSERT INTO reports (user_id, child_id, report_date, status, revision, updated_at)
+		VALUES (?, ?, '2026-12-12', 'success', 1, ?)`, u.ID, nb.ChildID, formatTime(now))
 	if err != nil {
 		t.Fatal(err)
 	}

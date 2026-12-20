@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"time"
 )
@@ -22,12 +23,16 @@ func (s *Store) CreateSession(ctx context.Context, tokenHash string, userID int6
 func (s *Store) SessionByToken(ctx context.Context, tokenHash string) (Session, error) {
 	var sess Session
 	var created, expires string
+	var active sql.NullInt64
 	err := s.db.QueryRowContext(ctx,
-		`SELECT token_hash, user_id, csrf_token, created_at, expires_at FROM sessions WHERE token_hash = ?`,
+		`SELECT token_hash, user_id, csrf_token, active_child_id, created_at, expires_at FROM sessions WHERE token_hash = ?`,
 		tokenHash).
-		Scan(&sess.TokenHash, &sess.UserID, &sess.CSRFToken, &created, &expires)
+		Scan(&sess.TokenHash, &sess.UserID, &sess.CSRFToken, &active, &created, &expires)
 	if err != nil {
 		return Session{}, mapNoRows(err)
+	}
+	if active.Valid {
+		sess.ActiveChildID = active.Int64
 	}
 	if err := scanTime(&sess.CreatedAt, created); err != nil {
 		return Session{}, err
@@ -36,6 +41,37 @@ func (s *Store) SessionByToken(ctx context.Context, tokenHash string) (Session, 
 		return Session{}, err
 	}
 	return sess, nil
+}
+
+// SetSessionActiveChild stores the current child chosen for one login
+// session. childID 0 clears the selection. The child must belong to userID.
+func (s *Store) SetSessionActiveChild(ctx context.Context, tokenHash string, userID, childID int64) error {
+	var value any
+	if childID != 0 {
+		var n int
+		if err := s.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM children WHERE id = ? AND user_id = ?`, childID, userID).Scan(&n); err != nil {
+			return fmt.Errorf("check active child: %w", err)
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		value = childID
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE sessions SET active_child_id = ? WHERE token_hash = ? AND user_id = ?`,
+		value, tokenHash, userID)
+	if err != nil {
+		return fmt.Errorf("set session active child: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("set session active child: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // UserBySession returns the user behind a token if the session has not expired.

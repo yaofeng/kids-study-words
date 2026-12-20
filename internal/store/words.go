@@ -102,9 +102,16 @@ func (s *Store) ListWords(ctx context.Context, notebookID int64, sort string) ([
 // Words with no match are absent from the map.
 func (s *Store) WordNotebooks(ctx context.Context, userID int64, words []string) (map[string][]string, error) {
 	out := make(map[string][]string)
+	childID, err := s.childFor(ctx, userID)
+	if errors.Is(err, ErrNotFound) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 	seen := make(map[string]bool, len(words))
-	args := make([]any, 0, len(words)+1)
-	args = append(args, userID)
+	args := make([]any, 0, len(words)+2)
+	args = append(args, userID, childID)
 	for _, raw := range words {
 		w := strings.ToLower(strings.TrimSpace(raw))
 		if w == "" || seen[w] {
@@ -113,16 +120,16 @@ func (s *Store) WordNotebooks(ctx context.Context, userID int64, words []string)
 		seen[w] = true
 		args = append(args, w)
 	}
-	if len(args) == 1 {
+	if len(args) == 2 {
 		return out, nil
 	}
 
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(args)-1), ",")
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(args)-2), ",")
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT LOWER(w.word), n.name
 		FROM words w
 		JOIN notebooks n ON n.id = w.notebook_id
-		WHERE n.user_id = ? AND LOWER(w.word) IN (`+placeholders+`)
+		WHERE n.user_id = ? AND n.child_id = ? AND LOWER(w.word) IN (`+placeholders+`)
 		ORDER BY n.is_default DESC, n.name COLLATE NOCASE ASC, n.id ASC`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("find word notebooks: %w", err)

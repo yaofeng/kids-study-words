@@ -28,6 +28,10 @@ func (s *Store) ClaimReport(ctx context.Context, p ClaimParams) (bool, error) {
 	if p.StaleAfter <= 0 {
 		p.StaleAfter = 5 * time.Minute
 	}
+	childID, err := s.childFor(ctx, p.UserID)
+	if err != nil {
+		return false, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("claim report: begin: %w", err)
@@ -36,13 +40,13 @@ func (s *Store) ClaimReport(ctx context.Context, p ClaimParams) (bool, error) {
 
 	var claimed sql.NullString
 	err = tx.QueryRowContext(ctx,
-		`SELECT claimed_at FROM reports WHERE user_id = ? AND report_date = ?`,
-		p.UserID, p.ReportDate).Scan(&claimed)
+		`SELECT claimed_at FROM reports WHERE user_id = ? AND child_id = ? AND report_date = ?`,
+		p.UserID, childID, p.ReportDate).Scan(&claimed)
 	if errors.Is(err, sql.ErrNoRows) {
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO reports (user_id, report_date, status, revision, trigger, claimed_at, attempt_count, updated_at)
-			VALUES (?, ?, ?, 0, ?, ?, 1, ?)`,
-			p.UserID, p.ReportDate, ReportStatusRunning, p.Trigger, formatTime(p.Now), formatTime(p.Now)); err != nil {
+			INSERT INTO reports (user_id, child_id, report_date, status, revision, trigger, claimed_at, attempt_count, updated_at)
+			VALUES (?, ?, ?, ?, 0, ?, ?, 1, ?)`,
+			p.UserID, childID, p.ReportDate, ReportStatusRunning, p.Trigger, formatTime(p.Now), formatTime(p.Now)); err != nil {
 			return false, fmt.Errorf("claim report: insert: %w", err)
 		}
 		if err := tx.Commit(); err != nil {
@@ -66,9 +70,9 @@ func (s *Store) ClaimReport(ctx context.Context, p ClaimParams) (bool, error) {
 		UPDATE reports
 		SET claimed_at = ?, attempt_count = attempt_count + 1, trigger = ?, updated_at = ?,
 		    status = CASE WHEN status = ? THEN status ELSE ? END
-		WHERE user_id = ? AND report_date = ?`,
+		WHERE user_id = ? AND child_id = ? AND report_date = ?`,
 		formatTime(p.Now), p.Trigger, formatTime(p.Now),
-		ReportStatusSuccess, ReportStatusRunning, p.UserID, p.ReportDate); err != nil {
+		ReportStatusSuccess, ReportStatusRunning, p.UserID, childID, p.ReportDate); err != nil {
 		return false, fmt.Errorf("claim report: update: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -113,13 +117,17 @@ type saveReportTxResult struct {
 // recommendation snapshots in one transaction. A row with a newer cutoff is
 // never overwritten: that write returns ErrReportStale without changing data.
 func (s *Store) SaveReport(ctx context.Context, p SaveReportParams) error {
+	childID, err := s.childFor(ctx, p.UserID)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("save report: begin: %w", err)
 	}
 	defer tx.Rollback()
 
-	if _, err := saveReportTx(ctx, tx, p); err != nil {
+	if _, err := saveReportTx(ctx, tx, childID, p); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -132,7 +140,7 @@ func (s *Store) SaveReport(ctx context.Context, p SaveReportParams) error {
 // "推荐单词" groups inside an existing transaction. SaveReport and the agent
 // write path share it so the cutoff-aware upsert and the group rewrite
 // semantics stay identical. It never commits.
-func saveReportTx(ctx context.Context, tx *sql.Tx, p SaveReportParams) (saveReportTxResult, error) {
+func saveReportTx(ctx context.Context, tx *sql.Tx, childID int64, p SaveReportParams) (saveReportTxResult, error) {
 	seen := make(map[[2]int64]bool, len(p.Recommendations))
 	for _, rec := range p.Recommendations {
 		key := [2]int64{rec.NotebookID, rec.WordID}
@@ -147,11 +155,11 @@ func saveReportTx(ctx context.Context, tx *sql.Tx, p SaveReportParams) (saveRepo
 		payload = string(p.Payload)
 	}
 	res, err := tx.ExecContext(ctx, `
-		INSERT INTO reports (user_id, report_date, status, score, newly_learned_count, comment,
+		INSERT INTO reports (user_id, child_id, report_date, status, score, newly_learned_count, comment,
 		  next_step, payload_json, model, cutoff_at, revision, trigger, attempt_count,
 		  last_attempt_status, last_error, last_attempt_at, generated_at, updated_at)
-		VALUES (?, ?, 'success', ?, ?, ?, ?, ?, ?, ?, 1, ?, 0, 'success', '', ?, ?, ?)
-		ON CONFLICT(user_id, report_date) DO UPDATE SET
+		VALUES (?, ?, ?, 'success', ?, ?, ?, ?, ?, ?, ?, 1, ?, 0, 'success', '', ?, ?, ?)
+		ON CONFLICT(child_id, report_date) DO UPDATE SET
 		  status='success', score=excluded.score, newly_learned_count=excluded.newly_learned_count,
 		  comment=excluded.comment, next_step=excluded.next_step, payload_json=excluded.payload_json,
 		  model=excluded.model, cutoff_at=excluded.cutoff_at, trigger=excluded.trigger,
@@ -161,7 +169,7 @@ func saveReportTx(ctx context.Context, tx *sql.Tx, p SaveReportParams) (saveRepo
 		WHERE reports.status <> 'success'
 		   OR reports.cutoff_at IS NULL
 		   OR reports.cutoff_at <= excluded.cutoff_at`,
-		p.UserID, p.ReportDate, p.Score, p.NewlyLearnedCount, p.Comment, p.NextStep, payload,
+		p.UserID, childID, p.ReportDate, p.Score, p.NewlyLearnedCount, p.Comment, p.NextStep, payload,
 		p.Model, formatTime(p.CutoffAt), p.Trigger, formatTime(p.GeneratedAt),
 		formatTime(p.GeneratedAt), formatTime(p.GeneratedAt))
 	if err != nil {
@@ -180,8 +188,8 @@ func saveReportTx(ctx context.Context, tx *sql.Tx, p SaveReportParams) (saveRepo
 		generated sql.NullString
 	)
 	if err := tx.QueryRowContext(ctx,
-		`SELECT id, revision, generated_at FROM reports WHERE user_id = ? AND report_date = ?`,
-		p.UserID, p.ReportDate).Scan(&out.ReportID, &out.Revision, &generated); err != nil {
+		`SELECT id, revision, generated_at FROM reports WHERE user_id = ? AND child_id = ? AND report_date = ?`,
+		p.UserID, childID, p.ReportDate).Scan(&out.ReportID, &out.Revision, &generated); err != nil {
 		return saveReportTxResult{}, fmt.Errorf("save report: load id: %w", err)
 	}
 	if generated.Valid {
@@ -219,8 +227,8 @@ func saveReportTx(ctx context.Context, tx *sql.Tx, p SaveReportParams) (saveRepo
 			err := tx.QueryRowContext(ctx, `
 				SELECT w.word, n.name
 				FROM words w JOIN notebooks n ON n.id = w.notebook_id
-				WHERE w.id = ? AND w.notebook_id = ? AND n.user_id = ?`,
-				rec.WordID, notebookID, p.UserID).Scan(&word, &name)
+				WHERE w.id = ? AND w.notebook_id = ? AND n.user_id = ? AND n.child_id = ?`,
+				rec.WordID, notebookID, p.UserID, childID).Scan(&word, &name)
 			if errors.Is(err, sql.ErrNoRows) {
 				return saveReportTxResult{}, ErrNotFound
 			}
@@ -302,8 +310,8 @@ func saveReportTx(ctx context.Context, tx *sql.Tx, p SaveReportParams) (saveRepo
 		err := tx.QueryRowContext(ctx, `
 			SELECT w.word, w.phonetic, w.translation, n.name
 			FROM words w JOIN notebooks n ON n.id = w.notebook_id
-			WHERE w.id = ? AND w.notebook_id = ? AND n.user_id = ?`,
-			tip.WordID, tip.NotebookID, p.UserID).Scan(&word, &phonetic, &translation, &notebookName)
+			WHERE w.id = ? AND w.notebook_id = ? AND n.user_id = ? AND n.child_id = ?`,
+			tip.WordID, tip.NotebookID, p.UserID, childID).Scan(&word, &phonetic, &translation, &notebookName)
 		if errors.Is(err, sql.ErrNoRows) {
 			return saveReportTxResult{}, ErrNotFound
 		}
@@ -328,6 +336,10 @@ func saveReportTx(ctx context.Context, tx *sql.Tx, p SaveReportParams) (saveRepo
 // terminal write are left untouched, so a recorded failure or success is never
 // overwritten.
 func (s *Store) ReleaseReportClaim(ctx context.Context, userID int64, reportDate string, now time.Time) error {
+	childID, err := s.childFor(ctx, userID)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("release report claim: begin: %w", err)
@@ -337,8 +349,8 @@ func (s *Store) ReleaseReportClaim(ctx context.Context, userID int64, reportDate
 	var status string
 	err = tx.QueryRowContext(ctx, `
 		SELECT status FROM reports
-		WHERE user_id = ? AND report_date = ? AND claimed_at IS NOT NULL`,
-		userID, reportDate).Scan(&status)
+		WHERE user_id = ? AND child_id = ? AND report_date = ? AND claimed_at IS NOT NULL`,
+		userID, childID, reportDate).Scan(&status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -349,8 +361,8 @@ func (s *Store) ReleaseReportClaim(ctx context.Context, userID int64, reportDate
 	if status == ReportStatusSuccess {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE reports SET claimed_at = NULL, updated_at = ?
-			WHERE user_id = ? AND report_date = ?`,
-			formatTime(now), userID, reportDate); err != nil {
+			WHERE user_id = ? AND child_id = ? AND report_date = ?`,
+			formatTime(now), userID, childID, reportDate); err != nil {
 			return fmt.Errorf("release report claim: update success row: %w", err)
 		}
 	} else {
@@ -358,9 +370,9 @@ func (s *Store) ReleaseReportClaim(ctx context.Context, userID int64, reportDate
 			UPDATE reports
 			SET status = ?, claimed_at = NULL,
 			    last_attempt_status = ?, last_attempt_at = ?, updated_at = ?
-			WHERE user_id = ? AND report_date = ?`,
+			WHERE user_id = ? AND child_id = ? AND report_date = ?`,
 			ReportStatusCanceled, ReportStatusCanceled, formatTime(now), formatTime(now),
-			userID, reportDate); err != nil {
+			userID, childID, reportDate); err != nil {
 			return fmt.Errorf("release report claim: update: %w", err)
 		}
 	}
@@ -384,6 +396,10 @@ type FailureParams struct {
 // SaveReportFailure records a failed attempt without disturbing any already
 // successful content. Older failed attempts never overwrite newer ones.
 func (s *Store) SaveReportFailure(ctx context.Context, p FailureParams) error {
+	childID, err := s.childFor(ctx, p.UserID)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("save report failure: begin: %w", err)
@@ -392,14 +408,14 @@ func (s *Store) SaveReportFailure(ctx context.Context, p FailureParams) error {
 
 	var status string
 	err = tx.QueryRowContext(ctx,
-		`SELECT status FROM reports WHERE user_id = ? AND report_date = ?`,
-		p.UserID, p.ReportDate).Scan(&status)
+		`SELECT status FROM reports WHERE user_id = ? AND child_id = ? AND report_date = ?`,
+		p.UserID, childID, p.ReportDate).Scan(&status)
 	if errors.Is(err, sql.ErrNoRows) {
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO reports (user_id, report_date, status, cutoff_at, revision, trigger,
+			INSERT INTO reports (user_id, child_id, report_date, status, cutoff_at, revision, trigger,
 			  claimed_at, attempt_count, last_attempt_status, last_error, last_attempt_at, updated_at)
-			VALUES (?, ?, ?, ?, 0, ?, NULL, 1, ?, ?, ?, ?)`,
-			p.UserID, p.ReportDate, p.Status, formatTime(p.CutoffAt), p.Trigger,
+			VALUES (?, ?, ?, ?, ?, 0, ?, NULL, 1, ?, ?, ?, ?)`,
+			p.UserID, childID, p.ReportDate, p.Status, formatTime(p.CutoffAt), p.Trigger,
 			p.Status, p.LastError, formatTime(p.Now), formatTime(p.Now)); err != nil {
 			return fmt.Errorf("save report failure: insert: %w", err)
 		}
@@ -417,10 +433,10 @@ func (s *Store) SaveReportFailure(ctx context.Context, p FailureParams) error {
 			UPDATE reports
 			SET last_attempt_status = ?, last_error = ?, last_attempt_at = ?, updated_at = ?,
 			    claimed_at = NULL
-			WHERE user_id = ? AND report_date = ? AND status = ?
+			WHERE user_id = ? AND child_id = ? AND report_date = ? AND status = ?
 			  AND (cutoff_at IS NULL OR cutoff_at <= ?)`,
 			p.Status, p.LastError, formatTime(p.Now), formatTime(p.Now),
-			p.UserID, p.ReportDate, ReportStatusSuccess, formatTime(p.CutoffAt)); err != nil {
+			p.UserID, childID, p.ReportDate, ReportStatusSuccess, formatTime(p.CutoffAt)); err != nil {
 			return fmt.Errorf("save report failure: update success row: %w", err)
 		}
 	} else {
@@ -428,10 +444,10 @@ func (s *Store) SaveReportFailure(ctx context.Context, p FailureParams) error {
 			UPDATE reports
 			SET status = ?, cutoff_at = ?, trigger = ?, claimed_at = NULL,
 			    last_attempt_status = ?, last_error = ?, last_attempt_at = ?, updated_at = ?
-			WHERE user_id = ? AND report_date = ? AND status <> ?`,
+			WHERE user_id = ? AND child_id = ? AND report_date = ? AND status <> ?`,
 			p.Status, formatTime(p.CutoffAt), p.Trigger,
 			p.Status, p.LastError, formatTime(p.Now), formatTime(p.Now),
-			p.UserID, p.ReportDate, ReportStatusSuccess); err != nil {
+			p.UserID, childID, p.ReportDate, ReportStatusSuccess); err != nil {
 			return fmt.Errorf("save report failure: update: %w", err)
 		}
 	}

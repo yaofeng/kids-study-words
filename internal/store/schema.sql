@@ -5,26 +5,34 @@ CREATE TABLE IF NOT EXISTS users (
   created_at    TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS sessions (
-  token_hash TEXT PRIMARY KEY,
-  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  csrf_token TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  expires_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS notebooks (
+CREATE TABLE IF NOT EXISTS children (
   id         INTEGER PRIMARY KEY,
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   name       TEXT NOT NULL,
-  is_default INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   UNIQUE (user_id, name COLLATE NOCASE)
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS notebooks_one_default
-  ON notebooks(user_id) WHERE is_default = 1;
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash      TEXT PRIMARY KEY,
+  user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  csrf_token      TEXT NOT NULL,
+  created_at      TEXT NOT NULL,
+  expires_at      TEXT NOT NULL,
+  active_child_id INTEGER REFERENCES children(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS notebooks (
+  id         INTEGER PRIMARY KEY,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  child_id   INTEGER NOT NULL REFERENCES children(id) ON DELETE CASCADE,
+  name       TEXT NOT NULL,
+  is_default INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (child_id, name COLLATE NOCASE)
+);
 
 CREATE TABLE IF NOT EXISTS words (
   id               INTEGER PRIMARY KEY,
@@ -46,6 +54,7 @@ CREATE INDEX IF NOT EXISTS words_due ON words(notebook_id, last_reviewed_at);
 CREATE TABLE IF NOT EXISTS recall_logs (
   id                INTEGER PRIMARY KEY,
   user_id           INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  child_id          INTEGER NOT NULL REFERENCES children(id) ON DELETE CASCADE,
   notebook_id       INTEGER REFERENCES notebooks(id) ON DELETE SET NULL,
   notebook_name     TEXT NOT NULL,
   word_id           INTEGER REFERENCES words(id) ON DELETE SET NULL,
@@ -115,6 +124,7 @@ CREATE TABLE IF NOT EXISTS mcp_tokens (
 CREATE TABLE IF NOT EXISTS reports (
   id                  INTEGER PRIMARY KEY,
   user_id             INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  child_id            INTEGER NOT NULL REFERENCES children(id) ON DELETE CASCADE,
   report_date         TEXT NOT NULL,
   status              TEXT NOT NULL,
   score               INTEGER,
@@ -133,7 +143,7 @@ CREATE TABLE IF NOT EXISTS reports (
   last_attempt_at     TEXT,
   generated_at        TEXT,
   updated_at          TEXT NOT NULL,
-  UNIQUE (user_id, report_date)
+  UNIQUE (child_id, report_date)
 );
 
 CREATE TABLE IF NOT EXISTS report_recommendations (
@@ -170,6 +180,7 @@ CREATE TABLE IF NOT EXISTS report_agent_runs (
   id              INTEGER PRIMARY KEY,
   run_id          TEXT NOT NULL UNIQUE,
   user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  child_id        INTEGER NOT NULL REFERENCES children(id) ON DELETE CASCADE,
   report_date     TEXT NOT NULL,
   trigger         TEXT NOT NULL,
   cutoff_at       TEXT NOT NULL,
@@ -183,16 +194,13 @@ CREATE TABLE IF NOT EXISTS report_agent_runs (
   result_hash     TEXT NOT NULL DEFAULT '',
   report_id       INTEGER REFERENCES reports(id) ON DELETE SET NULL,
   revision        INTEGER NOT NULL DEFAULT 0,
-  UNIQUE (user_id, idempotency_key)
+  UNIQUE (child_id, idempotency_key)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS report_agent_runs_active
-  ON report_agent_runs(user_id, report_date) WHERE status = 'running';
-CREATE INDEX IF NOT EXISTS report_agent_runs_user_date
-  ON report_agent_runs(user_id, report_date, started_at DESC);
 
 CREATE TABLE IF NOT EXISTS chat_sessions (
   id         TEXT PRIMARY KEY,
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  child_id   INTEGER NOT NULL REFERENCES children(id) ON DELETE CASCADE,
   title      TEXT NOT NULL,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
