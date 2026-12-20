@@ -4,7 +4,7 @@
 
 **Goal:** 为每个账号增加多儿童的数据边界、儿童管理/切换/登录后选择页，以及方案 A（来源账号用户名密码）的跨账号儿童导入，并把现有数据无损迁移到「默认儿童」。
 
-**Architecture:** 新增 `children` 表，账号级 `children` 之下挂 `notebooks`、`recall_logs`、`reports`、`report_agent_runs`、`chat_sessions`（其余通过外键继承）。请求上下文用 `store.WithChild(ctx, userID, childID)` 携带经校验的当前儿童；`Store` 的儿童范围方法从上下文取儿童（缺省回退到该账号最早的「默认儿童」，兼容既有直接调用测试与 MCP），跨儿童读写返回 `ErrNotFound`。会话在 `sessions.active_child_id` 保存当前儿童；浏览器在 `localStorage` 的 `study-words.active-child.<user-id>` 保存偏好。跨账号导入在单个事务内完成。
+**Architecture:** 新增 `children` 表，账号级 `children` 之下挂 `notebooks`、`recall_logs`、`reports`、`report_agent_runs`、`chat_sessions`（其余通过外键继承）。请求上下文用 `store.WithChild(ctx, userID, childID)` 携带经校验的当前儿童；`Store` 的儿童范围方法从上下文取儿童（缺省回退到该账号最早的「默认儿童」，兼容既有直接调用测试；MCP 多儿童选择见 Task 8），跨儿童读写返回 `ErrNotFound`。会话在 `sessions.active_child_id` 保存当前儿童；浏览器在 `localStorage` 的 `study-words.active-child.<user-id>` 保存偏好。跨账号导入在单个事务内完成。
 
 **Tech Stack:** Go 1.24 / net/http / html/template / htmx / modernc.org/sqlite / vanilla JS / Tailwind CSS 3.4.
 
@@ -89,9 +89,9 @@
 - `report.Scope.ChildID int64`; `report.StartParams.ChildID int64`; `report.RunContext.ChildID int64`
 - `Coordinator` 用 `store.WithChild` 派生所有运行/收尾上下文；`Scheduler.RunOnce` 遍历所有 `(user, child)`（`store.ListAllChildren`）
 - `Toolbox.scopedCtx(ctx)` 注入 `Scope.ChildID`
-- MCP 工具在上下文无儿童时回退账号最早的「默认儿童」；聊天运行上下文沿用请求当前儿童
+- MCP 工具的儿童选择按 Task 8 处理（单儿童可省略，多儿童必须显式指定，不再假设默认儿童）；聊天运行上下文沿用请求当前儿童
 
-**Tests:** 多儿童报告数据隔离、调度按儿童执行、report run 订阅跨儿童不可见、MCP 工具只作用默认儿童并拒绝其他儿童生词本。
+**Tests:** 多儿童报告数据隔离、调度按儿童执行、report run 订阅跨儿童不可见、工具归属校验（MCP 多儿童选择见 Task 8）。
 
 ### Task 5: Web 儿童门禁、选择页与设置页管理
 
@@ -137,3 +137,16 @@
 - [x] `.version` 改为 `1.10.0`
 - [x] `go test ./...` 全绿；`git diff --check`
 - [x] 检查无硬编码版本号、无来源凭据日志
+
+### Task 8: MCP 多儿童接口（方案 A）
+
+**Files:**
+- Modify: `internal/toolregistry/registry.go`, `notebooks.go`, `words.go`, `groups.go`, `recall.go`, `internal/mcpserver/server.go`, `types.go`, `README.md`
+- Create: `internal/toolregistry/children.go`, `internal/toolregistry/children_test.go`, `internal/mcpserver/children_test.go`
+
+**Interfaces:**
+- `ChildSelector { ChildID int64; ChildName string }` 嵌入全部 14 个儿童范围工具输入；`list_children` 返回 `{children:[{id,name}]}`。
+- 解析规则：`child_id` 与 `child_name`（去空格、不区分大小写）同时传入须指向同一儿童；显式参数覆盖上下文。未传时若上下文已有当前儿童（聊天/网页）则沿用；否则按账号儿童数处理：唯一儿童自动使用，多儿童返回「需要指定儿童，请传入 child_id 或 child_name」。服务端始终按令牌账号 + 儿童 ID 校验，非法/已删除/跨账号统一返回「儿童不存在或不可用」。
+- `list_children` 仅返回令牌所属账号儿童的 `id` 与 `name`；现有工具响应结构保持不变，MCP 令牌仍为账号级；工具描述与 MCP Instructions 注明可选参数与单/多儿童规则。
+
+**Tests:** 单儿童省略儿童参数、多儿童省略报错、显式 `child_id`/`child_name` 及组合校验、儿童重命名后按 ID 仍可用、非法/已删除/跨账号儿童拒绝、`list_children` 账号边界、网页/聊天当前儿童上下文一致性与 Preview 儿童解析。

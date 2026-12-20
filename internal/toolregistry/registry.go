@@ -1,4 +1,4 @@
-// Package toolregistry is the single source of truth for the 14 MCP tools
+// Package toolregistry is the single source of truth for the 15 MCP tools
 // shared by the MCP server and the chat assistant.
 package toolregistry
 
@@ -65,13 +65,17 @@ type Set struct {
 	byName map[string]Tool
 }
 
-// New builds the registry with all 14 tools in their fixed order.
+// New builds the registry with all 15 tools in their fixed order.
 func New(cfg Config) *Set {
-	tools := make([]Tool, 0, 14)
+	tools := make([]Tool, 0, 15)
+	tools = append(tools, childrenTools(cfg)...)
 	tools = append(tools, notebookTools(cfg)...)
 	tools = append(tools, wordTools(cfg)...)
 	tools = append(tools, groupTools(cfg)...)
 	tools = append(tools, recallTools(cfg)...)
+	for i := range tools {
+		tools[i] = withChildSelection(tools[i], cfg.Store)
+	}
 	byName := make(map[string]Tool, len(tools))
 	for _, t := range tools {
 		byName[t.Name] = t
@@ -112,6 +116,10 @@ type typedSpec[In, Out any] struct {
 }
 
 func newTypedTool[In, Out any](spec typedSpec[In, Out]) Tool {
+	var zero In
+	if _, ok := any(zero).(childSelectable); ok {
+		spec.Description += " " + childSelectionHint
+	}
 	root, err := jsonschema.For[In](nil)
 	if err != nil {
 		panic(fmt.Sprintf("toolregistry: schema for %s: %v", spec.Name, err))

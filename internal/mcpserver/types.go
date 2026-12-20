@@ -16,6 +16,9 @@ type (
 
 // Compatibility aliases for every DTO previously declared in this package.
 type (
+	ChildInfo              = toolregistry.ChildInfo
+	ListChildrenOutput     = toolregistry.ListChildrenOutput
+	ListNotebooksInput     = toolregistry.ListNotebooksInput
 	ListNotebooksOutput    = toolregistry.ListNotebooksOutput
 	CreateNotebookInput    = toolregistry.CreateNotebookInput
 	RenameNotebookInput    = toolregistry.RenameNotebookInput

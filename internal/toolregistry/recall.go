@@ -12,6 +12,7 @@ import (
 
 // QueryRecallLogsInput is the input of query_recall_logs.
 type QueryRecallLogsInput struct {
+	ChildSelector
 	From           string `json:"from,omitempty" jsonschema:"起始时间，YYYY-MM-DD（按服务器时区）或 RFC3339"`
 	To             string `json:"to,omitempty" jsonschema:"结束时间，YYYY-MM-DD 包含当天整天，或 RFC3339"`
 	Word           string `json:"word,omitempty" jsonschema:"单词精确匹配，不区分大小写"`

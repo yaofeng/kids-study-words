@@ -243,8 +243,8 @@ func TestRecallRevealedAllowsToolsAndExplanation(t *testing.T) {
 		t.Fatalf("run = %+v toolErr=%v", run, toolErr)
 	}
 	reqs := agent.requests()
-	if len(reqs) != 1 || len(reqs[0].Tools) != 14 {
-		t.Fatalf("revealed tools = %d, want 14", len(reqs[0].Tools))
+	if len(reqs) != 1 || len(reqs[0].Tools) != 15 {
+		t.Fatalf("revealed tools = %d, want 15", len(reqs[0].Tools))
 	}
 	if !strings.Contains(reqs[0].Instruction, "apple") || !strings.Contains(reqs[0].Instruction, "苹果") {
 		t.Fatalf("revealed instruction missing word/translation: %q", reqs[0].Instruction)
@@ -276,8 +276,8 @@ func TestNoRecallRoundBehavesNormally(t *testing.T) {
 		t.Fatalf("run = %+v", run)
 	}
 	reqs := agent.requests()
-	if len(reqs) != 1 || len(reqs[0].Tools) != 14 {
-		t.Fatalf("tools = %d, want 14", len(reqs[0].Tools))
+	if len(reqs) != 1 || len(reqs[0].Tools) != 15 {
+		t.Fatalf("tools = %d, want 15", len(reqs[0].Tools))
 	}
 	if strings.Contains(reqs[0].Instruction, "当前单词") || strings.Contains(reqs[0].Instruction, "当前回忆单词") {
 		t.Fatalf("no-recall instruction has current word: %q", reqs[0].Instruction)

@@ -23,6 +23,7 @@ const (
 
 // ListGroupsInput is the input of list_groups.
 type ListGroupsInput struct {
+	ChildSelector
 	NotebookID int64 `json:"notebook_id" jsonschema:"生词本 ID"`
 }
 
@@ -33,6 +34,7 @@ type ListGroupsOutput struct {
 
 // GetGroupInput is the input of get_group.
 type GetGroupInput struct {
+	ChildSelector
 	GroupID int64 `json:"group_id" jsonschema:"分组 ID"`
 	Limit   int   `json:"limit,omitempty" jsonschema:"每页数量，默认 200，最多 500"`
 	Offset  int   `json:"offset,omitempty" jsonschema:"跳过多少个单词，默认 0"`
@@ -49,6 +51,7 @@ type GetGroupOutput struct {
 
 // CreateGroupInput is the input of create_group.
 type CreateGroupInput struct {
+	ChildSelector
 	NotebookID int64  `json:"notebook_id" jsonschema:"生词本 ID"`
 	Name       string `json:"name" jsonschema:"分组名称，1-40 个字"`
 }
@@ -60,6 +63,7 @@ type CreateGroupOutput struct {
 
 // RenameGroupInput is the input of rename_group.
 type RenameGroupInput struct {
+	ChildSelector
 	GroupID int64  `json:"group_id" jsonschema:"分组 ID"`
 	Name    string `json:"name" jsonschema:"新的分组名称，1-40 个字"`
 }
@@ -71,6 +75,7 @@ type RenameGroupOutput struct {
 
 // DeleteGroupInput is the input of delete_group.
 type DeleteGroupInput struct {
+	ChildSelector
 	GroupID int64 `json:"group_id" jsonschema:"分组 ID"`
 }
 
@@ -82,6 +87,7 @@ type DeleteGroupOutput struct {
 
 // GroupWordsInput is the input of add_group_words and remove_group_words.
 type GroupWordsInput struct {
+	ChildSelector
 	GroupID int64    `json:"group_id" jsonschema:"分组 ID"`
 	Words   []string `json:"words" jsonschema:"英文单词列表，一次最多 200 个"`
 }
